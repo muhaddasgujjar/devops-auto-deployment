@@ -254,12 +254,43 @@ class ReleaseCheckWorkerTests(unittest.TestCase):
 
     def test_error_responses_roll_back_to_the_previous_version(self):
         kubectl = Kubectl(rollouts=[True, True])
-        outcome, api = self.run_deploy(FakeHttp(lambda path: 200 if path == '/ready' else 500), kubectl, previous=True)
+        # The new version answers 500; once the previous version is re-applied the address is healthy again.
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 200 if path == '/ready' or len(kubectl.applied) > 1 else 500), kubectl, previous=True)
         self.assertEqual(outcome, 'rolled_back')
         self.assertEqual((api.final['diagnosis']['cause'], api.final['checks']['error_percent']), ('release_check', 100.0))
         self.assertIn('failed its release check', api.final['failure_reason'])
         restored = kind(kubectl.applied[1], 'Ingress')
         self.assertEqual(restored['spec']['rules'][0]['host'], 'shop-api.apps.localtest.me', 'restore keeps the public address')
+
+    def test_rollback_is_only_reported_once_the_public_address_is_clean(self):
+        class Draining(FakeHttp):
+            """The bad version keeps answering 500 until a few requests after the restore, like terminating pods."""
+            def __init__(inner):
+                super().__init__(); inner.after_restore = None
+            def get(inner, url, headers):
+                path = url.split('8081', 1)[1]
+                if path == '/ready':
+                    return type('R', (), {'status_code': 200})()
+                inner.calls.append((url, headers['Host']))
+                if inner.after_restore is not None:
+                    inner.after_restore += 1
+                    return type('R', (), {'status_code': 500 if inner.after_restore <= 4 else 200})()
+                return type('R', (), {'status_code': 500})()
+        http = Draining()
+        class Kube(Kubectl):
+            def run(inner, args, **kw):
+                if 'apply' in args and len(inner.applied) == 1:
+                    http.after_restore = 0
+                return super().run(args, **kw)
+        outcome, api = self.run_deploy(http, Kube(rollouts=[True, True]), previous=True)
+        self.assertEqual(outcome, 'rolled_back')
+        self.assertEqual(http.after_restore, 14, 'waited through 4 errors, then 10 clean responses')
+        self.assertIn('The restored version is answering on the public address.', api.lines)
+
+    def test_restore_that_keeps_failing_is_not_reported_as_serving(self):
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 200 if path == '/ready' else 500), Kubectl(rollouts=[True, True]), previous=True)
+        self.assertEqual(outcome, 'failed')
+        self.assertIn('also failed', api.final['failure_reason'])
 
     def test_route_that_never_answers_fails_clearly(self):
         outcome, api = self.run_deploy(FakeHttp(lambda path: 503))

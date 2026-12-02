@@ -173,7 +173,25 @@ class DeployWorker:
         previous = deployment['previous']
         report.log('system', f"Restoring the previous live version: deployment #{previous['number']} (build #{previous['build_number']}).", stage='rollback')
         ok, _ = self.apply(report, {**deployment, **previous, 'project': deployment['project']}, workdir, 'previous')
-        return ok and self.rollout(report, namespace)
+        if not (ok and self.rollout(report, namespace)):
+            return False
+        return self.settled(report, deployment['project'], previous['settings']) if self.config['ingress'] else True
+
+    def settled(self, report, slug, settings, needed=10):
+        """After a restore, terminating pods of the failed version can still receive traffic for a few seconds.
+        Only report the previous version as serving once the public address answers cleanly several times in a row."""
+        host, streak = public_host(slug, self.config['ingress']), 0
+        report.log('system', f"Confirming the public address serves the restored version ({needed} clean responses in a row) ...", stage='rollback')
+        for _ in range(max(needed, self.config['route_wait_seconds'] * 2)):
+            status, _ = self.get(host, settings.get('check_path', '/'))
+            streak = streak + 1 if status is not None and status < 500 else 0
+            if streak >= needed:
+                report.log('system', 'The restored version is answering on the public address.', stage='rollback')
+                return True
+            self.sleep(0.5)
+            report.tick()
+        report.log('error', 'The public address kept returning errors after the restore.', stage='rollback')
+        return False
 
     def process(self, deployment):
         report = Reporter(self.client, deployment, path=f"/deployer/deployments/{deployment['id']}/events",
