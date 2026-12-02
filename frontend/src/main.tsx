@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, Session } from './types';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
 import './style.css';
 
@@ -125,7 +125,8 @@ function MonitoringView({data}: {data: Data}) {
 // ---------------------------------------------------------------- Projects (settings only; no build/deploy yet)
 
 type FormState = { slug: string; display_name: string; repository_url: string; branch: string; port: string; health_path: string; readiness_path: string;
-  replicas: string; cpu_millicores: string; memory_mib: string; env: { name: string; value: string }[] };
+  replicas: string; cpu_millicores: string; memory_mib: string; check_path: string; max_error_percent: string; max_p95_ms: string;
+  env: { name: string; value: string }[] };
 type FieldErrors = Record<string, string | string[] | undefined>;
 const canWrite = (session: Session) => session.role === 'developer' || session.role === 'admin';
 
@@ -195,6 +196,13 @@ function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { ses
       <Field id="project-replicas" label="Replicas" help="1–5" error={errors.replicas as string}>{input('replicas', { inputMode: 'numeric' })}</Field>
       <Field id="project-cpu_millicores" label="CPU (millicores)" help="50–2000 · 1000 = 1 CPU" error={errors.cpu_millicores as string}>{input('cpu_millicores', { inputMode: 'numeric' })}</Field>
       <Field id="project-memory_mib" label="Memory (MiB)" help="64–2048" error={errors.memory_mib as string}>{input('memory_mib', { inputMode: 'numeric' })}</Field>
+    </div></fieldset>
+    <fieldset><legend>Release checks <span className="optional">after each deployment</span></legend>
+      <p className="field-help">Requests are sent through the public address. Server errors (5xx) and timeouts count as failures; 4xx does not. A version that breaks a limit is rolled back.</p>
+      <div className="form-grid three">
+      <Field id="project-check_path" label="Path to check" help="A page or endpoint real users hit" error={errors.check_path as string}>{input('check_path', { spellCheck: false })}</Field>
+      <Field id="project-max_error_percent" label="Max errors (%)" help="0–50" error={errors.max_error_percent as string}>{input('max_error_percent', { inputMode: 'numeric' })}</Field>
+      <Field id="project-max_p95_ms" label="Max p95 response (ms)" help="50–10000" error={errors.max_p95_ms as string}>{input('max_p95_ms', { inputMode: 'numeric' })}</Field>
     </div></fieldset>
     <fieldset><legend>Environment variables <span className="optional">non-secret only</span></legend>
       <p className="field-help">Stored in plain text. Names that look like secrets (PASSWORD, TOKEN, API_KEY…) are refused.</p>
@@ -280,6 +288,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     ['Repository', project.repository_url ? <code>{project.repository_url}</code> : <span className="not-recorded">No source yet</span>], ['Branch', project.branch || '—'],
     ['Container port', project.port], ['Health check path', <code>{project.health_path}</code>], ['Readiness path', <code>{project.readiness_path}</code>],
     ['Replicas', project.replicas], ['CPU', `${project.cpu_millicores} millicores`], ['Memory', `${project.memory_mib} MiB`],
+    ['Release check', `GET ${project.check_path} · ≤ ${project.max_error_percent}% errors · p95 ≤ ${project.max_p95_ms} ms`],
     ['Created', `${date(project.created_at)} · ${project.created_by}`], ['Last change', `${date(project.updated_at)} · ${project.updated_by}`],
   ];
   return <>{back}
@@ -457,6 +466,7 @@ function DeploymentsPanel({ session, project, onExpired, onToast }: { session: S
       <div className={`live-card ${live ? 'is-live' : ''}`}>
         {live ? <><Badge value="live">Live now</Badge><div><strong>Deployment #{live.number} · build #{live.build_number}</strong>
           <span className="subtle">since {date(live.live_at)} · {live.settings.replicas} replica(s) on port {live.settings.port}</span>
+          {live.url && <a className="public-link" href={live.url} target="_blank" rel="noopener noreferrer">{live.url} ↗</a>}
           <code title={live.image}>{live.image}</code></div>
           <a className="text-link" href={`#/projects/${project.slug}/deployments/${live.number}`}>Details <Icon name="arrow"/></a></>
           : <><Badge value="muted">Not deployed</Badge><div><strong>Nothing is serving yet</strong><span className="subtle">Open a successful build and choose “Deploy this build”.</span></div></>}
@@ -472,6 +482,18 @@ function DeploymentsPanel({ session, project, onExpired, onToast }: { session: S
           <td>{write && item.state === 'superseded' && <DeployButton session={session} slug={project.slug} build={item.build_number} label="Redeploy" className="button secondary small" onExpired={onExpired} onToast={onToast} onError={setError}/>}</td>
         </tr>)}</tbody></table></div> : <Empty title="No deployments yet">Deploy a successful build to run this project.</Empty>}</>}
   </section>;
+}
+
+function ReleaseCheckCard({ checks }: { checks: ReleaseChecks }) {
+  const errorOk = checks.error_percent <= checks.max_error_percent; const latencyOk = checks.p95_ms !== null && checks.p95_ms <= checks.max_p95_ms;
+  return <section className="section-panel"><div className="section-heading"><div><h2>Release check</h2><p>{checks.requests} requests to <code>{checks.path}</code> through the public address.</p></div>
+    <Badge value={checks.passed ? 'succeeded' : 'failed'}>{checks.passed ? 'Passed' : 'Failed'}</Badge></div>
+    <div className="summary-grid check-grid">
+      <div className="summary-item"><span>Errors</span><strong className={errorOk ? 'good' : 'bad'}>{checks.error_percent}%</strong><span>limit {checks.max_error_percent}% · {checks.errors} of {checks.requests}</span></div>
+      <div className="summary-item"><span>p95 response</span><strong className={latencyOk ? 'good' : 'bad'}>{checks.p95_ms ?? '—'} ms</strong><span>limit {checks.max_p95_ms} ms</span></div>
+      <div className="summary-item"><span>p50 response</span><strong>{checks.p50_ms ?? '—'} ms</strong><span>typical request</span></div>
+      <div className="summary-item"><span>Status codes</span><strong className="summary-text">{Object.entries(checks.statuses).map(([k, v]) => `${k}×${v}`).join(' ')}</strong><span>responses seen</span></div>
+    </div></section>;
 }
 
 function DeploymentDetail({ session, slug, number, onExpired }: { session: Session; slug: string; number: number; onExpired: (message: string) => void }) {
@@ -506,7 +528,8 @@ function DeploymentDetail({ session, slug, number, onExpired }: { session: Sessi
     <ol className="build-steps" aria-label="Deployment progress">{deploySteps(item).map(({ step, status }) =>
       <li key={step} className={`step ${status}`}><span className="step-dot" aria-hidden="true">{status === 'done' ? <Icon name="check"/> : status === 'failed' ? '!' : ''}</span>
         <span>{step === 'live' ? 'Live' : label(step)}</span><span className="sr-only"> — {status}</span></li>)}</ol>
-    {item.state === 'live' && <div className="success-card"><Icon name="check"/><div><strong>Live</strong><p>{s.replicas} replica(s) passed their health checks and stayed healthy. The service listens inside the cluster at <code>app.rl-{slug}:80</code>.</p></div></div>}
+    {item.state === 'live' && <div className="success-card"><Icon name="check"/><div><strong>Live</strong><p>{s.replicas} replica(s) passed their health checks{item.checks ? ' and the release check' : ''}. {item.url ? <>Public address: <a className="public-link" href={item.url} target="_blank" rel="noopener noreferrer">{item.url} ↗</a></> : <>Reachable inside the cluster at <code>app.rl-{slug}:80</code>.</>}</p></div></div>}
+    {item.checks && <ReleaseCheckCard checks={item.checks}/>}
     {item.state === 'superseded' && <div className="notice"><Icon name="info"/><div><strong>Replaced</strong><p>A newer deployment took over {relative(item.finished_at)}.</p></div></div>}
     {(item.state === 'failed' || item.state === 'rolled_back') && <div className={item.state === 'rolled_back' ? 'notice warn-card' : 'failure-card'} role="alert"><Icon name="info"/><div>
       <strong>{item.state === 'rolled_back' ? 'Rolled back — the previous version kept serving' : `Failed while ${label(item.failure_stage || '').toLowerCase()}`}</strong>
@@ -517,7 +540,7 @@ function DeploymentDetail({ session, slug, number, onExpired }: { session: Sessi
         {diagnosis.logs?.length ? <><h3>Last lines from the app</h3><div className="build-log compact">{diagnosis.logs.map((l, i) => <div key={i} className="log-line output"><span className="log-text">{l}</span></div>)}</div></> : null}</div></section>}
     <div className="detail-grid">
       <section className="section-panel"><div className="section-heading"><h2>Version</h2><Icon name="git"/></div>
-        <dl className="identity-list">{([['Image', item.image], ['Namespace', `rl-${slug}`], ['Manifest', item.manifest_sha256 ? 'sha256:' + item.manifest_sha256 : null]] as [string, string | null][]).map(([t, v]) =>
+        <dl className="identity-list">{([['Public address', item.url], ['Image', item.image], ['Namespace', `rl-${slug}`], ['Manifest', item.manifest_sha256 ? 'sha256:' + item.manifest_sha256 : null]] as [string, string | null][]).map(([t, v]) =>
           <div key={t}><dt>{t}</dt><dd>{v ? <span className="code-value full"><code>{v}</code></span> : <span className="not-recorded">Not yet</span>}</dd></div>)}</dl></section>
       <section className="section-panel"><div className="section-heading"><div><h2>Settings used</h2><p>Project settings v{item.settings_version}, frozen when requested.</p></div></div>
         <dl className="identity-list">{([['Port', s.port], ['Health / readiness', `${s.health_path} · ${s.readiness_path}`], ['Replicas', s.replicas], ['CPU / memory', `${s.cpu_millicores}m · ${s.memory_mib} MiB`], ['Environment variables', Object.keys(s.env).length ? Object.keys(s.env).sort().join(', ') : 'none']] as [string, ReactNode][]).map(([t, v]) =>

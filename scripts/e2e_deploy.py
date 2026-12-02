@@ -5,9 +5,10 @@ Starts the real API, build worker and deploy worker, then drives them only throu
 
   1. register a project for a public Git branch
   2. build: fetch, docker build, Trivy scan, push to the registry
-  3. deploy: the new version must become ready and answer HTTP
-  4. remove a required setting and redeploy: the app crashes, the cause is diagnosed, the previous version is restored
-  5. a build of a missing branch fails while fetching with a clear reason
+  3. deploy: the new version must become ready, pass the release check and answer on its public address
+  4. switch the app into error mode: pods stay healthy, the release check (error rate) fails, the previous version is restored
+  5. remove a required setting and redeploy: the app crashes, the cause is diagnosed, the previous version is restored
+  6. a build of a missing branch fails while fetching with a clear reason
 
 Writes a JSON summary and the service logs to E2E_OUTPUT (default output/e2e). Exits non-zero on any failed check.
 """
@@ -30,6 +31,8 @@ REPO = os.environ.get('E2E_REPOSITORY', 'https://github.com/muhaddasgujjar/devop
 BRANCH = os.environ.get('E2E_BRANCH', 'e2e/sample-app')
 REGISTRY = os.environ.get('E2E_REGISTRY', 'k3d-registry.localhost:5001')
 CONTEXT = os.environ.get('E2E_KUBE_CONTEXT')
+INGRESS_PORT = int(os.environ.get('E2E_INGRESS_PORT', '8081'))
+BASE_DOMAIN = os.environ.get('E2E_BASE_DOMAIN', 'localtest.me')
 API = 'http://127.0.0.1:8090'
 SLUG = 'e2e-sample'
 checks, processes = [], []
@@ -92,6 +95,15 @@ def http_check(namespace):
     return result.stdout + result.stderr
 
 
+def public_get(path='/'):
+    """Fetch through the ingress controller exactly as a visitor of the public address would."""
+    try:
+        response = httpx.get(f'http://127.0.0.1:{INGRESS_PORT}{path}', headers={'Host': f'{SLUG}.{BASE_DOMAIN}'}, timeout=10, trust_env=False)
+        return response.status_code, response.text
+    except httpx.HTTPError as error:
+        return None, str(error)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     secrets_dir = OUT / 'secrets'; secrets_dir.mkdir(exist_ok=True)
@@ -103,7 +115,10 @@ def main():
     (secrets_dir / 'builder.json').write_text(json.dumps({'api_url': API, 'api_key': keys['builder'], 'registry': REGISTRY,
                                                           'push': True, 'scan': 'required'}))
     (secrets_dir / 'deployer.json').write_text(json.dumps({'api_url': API, 'api_key': keys['deployer'], 'context': CONTEXT,
-                                                           'progress_seconds': 90, 'stability_seconds': 15}))
+        'progress_seconds': 90, 'stability_seconds': 15, 'check_requests': 40,
+        'ingress': {'class_name': 'traefik', 'base_domain': BASE_DOMAIN, 'controller_namespace': 'kube-system',
+                    'controller_labels': {'app.kubernetes.io/name': 'traefik'}, 'public_port': INGRESS_PORT,
+                    'probe_origin': f'http://127.0.0.1:{INGRESS_PORT}'}}))
     start('api', [sys.executable, '-m', 'uvicorn', 'backend.api:create_app', '--factory', '--host', '127.0.0.1', '--port', '8090'],
           {'RELEASE_CONFIG_FILE': str(secrets_dir / 'runtime.json')})
     client = httpx.Client(base_url=API, headers={'X-API-Key': keys['developer']}, timeout=30, trust_env=False)
@@ -118,7 +133,8 @@ def main():
     try:
         # 1. onboarding
         created = client.post('/projects', json={'slug': SLUG, 'display_name': 'E2E sample', 'repository_url': REPO, 'branch': BRANCH,
-                                                'port': 8080, 'replicas': 2, 'cpu_millicores': 100, 'memory_mib': 64, 'env': {'GREETING': 'hello'}})
+                                                'port': 8080, 'replicas': 2, 'cpu_millicores': 100, 'memory_mib': 64, 'env': {'GREETING': 'hello'},
+                                                'check_path': '/cgi-bin/check', 'max_error_percent': 5, 'max_p95_ms': 1000})
         check('project registered', created.status_code == 201, created.text[:200])
 
         # 2. build
@@ -137,13 +153,34 @@ def main():
         # 3. deploy
         first = client.post(f'/projects/{SLUG}/deployments', json={'build': build['number']}).json()
         first = wait(client, f"/projects/{SLUG}/deployments/{first['number']}", {'live', 'failed', 'rolled_back'}, 600, 'deployment')
-        summary['deployment_live'] = {k: first[k] for k in ('number', 'state', 'image', 'manifest_sha256', 'failure_reason', 'diagnosis')}
+        summary['deployment_live'] = {k: first[k] for k in ('number', 'state', 'image', 'manifest_sha256', 'url', 'checks', 'failure_reason', 'diagnosis')}
         (OUT / 'deploy-1.log').write_text('\n'.join(logs(client, f"/projects/{SLUG}/deployments/{first['number']}")), encoding='utf-8')
         check('deployment went live', first['state'] == 'live', first.get('failure_reason') or '')
+        checks = first.get('checks') or {}
+        check('release check passed with measured numbers', checks.get('passed') is True and checks.get('requests') == 40,
+              f"errors {checks.get('error_percent')}%, p95 {checks.get('p95_ms')} ms, statuses {checks.get('statuses')}")
+        check('public address recorded', first.get('url') == f'http://{SLUG}.{BASE_DOMAIN}:{INGRESS_PORT}', str(first.get('url')))
+        status, page = public_get('/')
+        check('live app answers on its public address', status == 200 and 'release-lab-e2e-sample: deployed' in page, f'{status} {page.strip()[:120]}')
         page = http_check('rl-' + SLUG)
         check('live app answers HTTP inside the cluster', 'release-lab-e2e-sample: deployed' in page, page.strip()[:160])
 
-        # 4. broken update is diagnosed and rolled back
+        # 4. healthy pods but failing requests: only the release check can catch this
+        version = client.get(f'/projects/{SLUG}').json()['version']
+        client.patch(f'/projects/{SLUG}', json={'expected_version': version, 'env': {'GREETING': 'hello', 'MODE': 'error'}})
+        erroring = client.post(f'/projects/{SLUG}/deployments', json={'build': build['number']}).json()
+        erroring = wait(client, f"/projects/{SLUG}/deployments/{erroring['number']}", {'live', 'failed', 'rolled_back'}, 600, 'error-mode deployment')
+        summary['deployment_error_mode'] = {k: erroring[k] for k in ('number', 'state', 'checks', 'failure_reason', 'diagnosis')}
+        (OUT / 'deploy-error-mode.log').write_text('\n'.join(logs(client, f"/projects/{SLUG}/deployments/{erroring['number']}")), encoding='utf-8')
+        bad = erroring.get('checks') or {}
+        check('error-mode version was rolled back by the release check', erroring['state'] == 'rolled_back'
+              and (erroring.get('diagnosis') or {}).get('cause') == 'release_check', erroring.get('failure_reason') or '')
+        check('release check measured the errors', (bad.get('error_percent') or 0) >= 50 and bad.get('passed') is False,
+              f"errors {bad.get('error_percent')}%, statuses {bad.get('statuses')}")
+        status, body = public_get('/cgi-bin/check')
+        check('public address serves the previous healthy version again', status == 200 and body.strip() == 'ok', f'{status} {body.strip()[:60]}')
+
+        # 5. broken update is diagnosed and rolled back
         version = client.get(f'/projects/{SLUG}').json()['version']
         client.patch(f'/projects/{SLUG}', json={'expected_version': version, 'env': {}})
         broken = client.post(f'/projects/{SLUG}/deployments', json={'build': build['number']}).json()
@@ -157,10 +194,11 @@ def main():
               ' | '.join(diagnosis.get('logs', [])[-3:]))
         states = {d['number']: d['state'] for d in client.get(f'/projects/{SLUG}/deployments').json()}
         check('previous version is still the live one', states.get(first['number']) == 'live', json.dumps(states))
-        page = http_check('rl-' + SLUG)
-        check('previous version still answers HTTP after rollback', 'release-lab-e2e-sample: deployed' in page, page.strip()[:160])
+        status, page = public_get('/')
+        check('previous version still answers on its public address after rollback',
+              status == 200 and 'release-lab-e2e-sample: deployed' in page, f'{status} {page.strip()[:120]}')
 
-        # 5. missing branch fails clearly while fetching
+        # 6. missing branch fails clearly while fetching
         version = client.get(f'/projects/{SLUG}').json()['version']
         client.patch(f'/projects/{SLUG}', json={'expected_version': version, 'repository_url': REPO, 'branch': 'e2e/does-not-exist'})
         missing = client.post(f'/projects/{SLUG}/builds').json()

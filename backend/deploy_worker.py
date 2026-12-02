@@ -15,20 +15,23 @@ from urllib.parse import urlsplit
 import httpx
 
 from backend.build_worker import LeaseLost, Reporter, Runner, remove_tree
-from backend.deploy_manifests import diagnose, manifest, namespace_for
+from backend.deploy_manifests import diagnose, evaluate, manifest, namespace_for, public_host
 
 DEFAULTS = {'kubectl': 'kubectl', 'kubeconfig': None, 'context': None, 'progress_seconds': 180,
-            'stability_seconds': 15, 'command_timeout': 60, 'idle_seconds': 3}
+            'stability_seconds': 15, 'command_timeout': 60, 'idle_seconds': 3,
+            # Optional public address: {'class_name', 'base_domain', 'controller_namespace', 'controller_labels',
+            #   'public_scheme', 'public_port', 'probe_origin'}. Without it apps stay cluster-internal and checks are skipped.
+            'ingress': None, 'check_requests': 40, 'check_interval': 0.25, 'check_timeout': 5, 'route_wait_seconds': 90}
 
 
 class DeployFailure(Exception):
-    def __init__(self, stage, reason, diagnosis=None):
+    def __init__(self, stage, reason, diagnosis=None, checks=None):
         super().__init__(reason)
-        self.stage, self.reason, self.diagnosis = stage, reason, diagnosis
+        self.stage, self.reason, self.diagnosis, self.checks = stage, reason, diagnosis, checks
 
 
 class DeployWorker:
-    def __init__(self, config, *, client=None, runner=None, sleep=time.sleep):
+    def __init__(self, config, *, client=None, runner=None, sleep=time.sleep, http=None):
         self.config = {**DEFAULTS, **{k: v for k, v in config.items() if k not in ('api_url', 'api_key')}}
         if client is None:
             parsed = urlsplit(config['api_url'])
@@ -37,6 +40,57 @@ class DeployWorker:
             client = httpx.Client(base_url=config['api_url'].rstrip('/'), headers={'X-API-Key': config['api_key']}, timeout=15,
                                   trust_env=False, follow_redirects=False)
         self.client, self.runner, self.sleep = client, runner or Runner(), sleep
+        ingress = self.config['ingress']
+        if ingress and urlsplit(ingress['probe_origin']).hostname not in ('127.0.0.1', 'localhost'):
+            raise ValueError('ingress.probe_origin must be a local origin that reaches the ingress controller')
+        self.http = http or httpx.Client(timeout=self.config['check_timeout'], trust_env=False, follow_redirects=False)
+
+    def public_url(self, slug):
+        ingress = self.config['ingress']
+        if not ingress:
+            return None
+        port = ingress.get('public_port')
+        return f"{ingress.get('public_scheme', 'http')}://{public_host(slug, ingress)}" + (f':{port}' if port else '')
+
+    def get(self, host, path):
+        """One request through the ingress controller, addressed to the project's public host name."""
+        started = time.monotonic()
+        try:
+            response = self.http.get(self.config['ingress']['probe_origin'].rstrip('/') + path, headers={'Host': host})
+            return response.status_code, time.monotonic() - started
+        except httpx.HTTPError:
+            return None, time.monotonic() - started
+
+    def release_check(self, report, deployment):
+        """Wait for the public route, then measure error rate and latency against the project's limits."""
+        settings, host = deployment['settings'], public_host(deployment['project'], self.config['ingress'])
+        report.log('system', f"Waiting for the public route {host} to reach the new version ...")
+        attempts = max(1, self.config['route_wait_seconds'] // 2)   # one attempt every 2 s
+        for attempt in range(attempts + 1):
+            status, _ = self.get(host, settings['readiness_path'])
+            if status is not None and 200 <= status < 300:
+                break
+            if attempt == attempts:
+                raise DeployFailure('verifying', f"The public address did not start answering {settings['readiness_path']} within "
+                                                 f"{self.config['route_wait_seconds']}s (last status: {status or 'no response'}).",
+                                    {'cause': 'route', 'summary': 'The ingress route never returned a healthy response.', 'problems': []})
+            self.sleep(2)
+            report.tick()
+        count = self.config['check_requests']
+        report.log('system', f"Release check: {count} requests to {settings['check_path']}; limits {settings['max_error_percent']}% errors, "
+                             f"p95 {settings['max_p95_ms']} ms.")
+        samples = []
+        for _ in range(count):
+            samples.append(self.get(host, settings['check_path']))
+            self.sleep(self.config['check_interval'])
+            report.tick()
+        result = evaluate(samples, settings)
+        report.log('system' if result['passed'] else 'error',
+                   f"{result['summary']} (p50 {result['p50_ms']} ms, statuses {result['statuses']})")
+        if not result['passed']:
+            raise DeployFailure('verifying', 'The new version failed its release check.',
+                                {'cause': 'release_check', 'summary': result['summary'], 'problems': []}, checks=result)
+        return result
 
     def kubectl(self, *args):
         base = [self.config['kubectl'], '--request-timeout=20s']
@@ -106,7 +160,7 @@ class DeployWorker:
         return True
 
     def apply(self, report, deployment, workdir, name):
-        text, digest = manifest(deployment)
+        text, digest = manifest(deployment, self.config['ingress'])
         path = workdir / f'{name}.json'
         path.write_text(text, encoding='utf-8')
         output = []
@@ -149,8 +203,15 @@ class DeployWorker:
                 report.log('system', f"All replicas ready. Watching for {self.config['stability_seconds']}s to confirm they stay healthy ...")
                 if not self.stable(report, namespace, deployment['number']):
                     raise DeployFailure('verifying', 'The new version became ready but did not stay healthy.', self.explain(report, deployment, namespace))
-                report.log('system', f"Deployment #{deployment['number']} is live: build #{deployment['build_number']} serving in {namespace}.", stage='finished')
-                report.state('live')
+                url, checks = self.public_url(deployment['project']), None
+                if self.config['ingress']:
+                    checks = self.release_check(report, deployment)
+                else:
+                    report.log('warning', 'No ingress is configured for this deployer: the app is reachable only inside the cluster '
+                                          'and the release check was skipped.')
+                report.log('system', f"Deployment #{deployment['number']} is live: build #{deployment['build_number']} serving in {namespace}"
+                                     + (f' at {url}.' if url else '.'), stage='finished')
+                report.state('live', url=url, checks=checks)
                 return 'live'
             except DeployFailure as failure:
                 reason = failure.reason + (' ' + failure.diagnosis['summary'] if failure.diagnosis else '')
@@ -158,14 +219,15 @@ class DeployWorker:
                     if self.restore(report, deployment, namespace, workdir):
                         reason += f" The previous version (deployment #{deployment['previous']['number']}) was restored and is serving."
                         report.log('warning', reason, stage='finished')
-                        report.state('rolled_back', failure_stage=failure.stage, failure_reason=reason[:800], diagnosis=failure.diagnosis)
+                        report.state('rolled_back', failure_stage=failure.stage, failure_reason=reason[:800], diagnosis=failure.diagnosis,
+                                     checks=failure.checks)
                         return 'rolled_back'
                     reason += ' Restoring the previous version also failed; the project needs attention.'
                 elif failure.stage == 'verifying':
                     self.run(report, self.kubectl('-n', namespace, 'scale', 'deployment/app', '--replicas=0'))
                     reason += ' This was the first deployment, so it was scaled to zero to stop it restarting.'
                 report.log('error', reason, stage='finished')
-                report.state('failed', failure_stage=failure.stage, failure_reason=reason[:800], diagnosis=failure.diagnosis)
+                report.state('failed', failure_stage=failure.stage, failure_reason=reason[:800], diagnosis=failure.diagnosis, checks=failure.checks)
                 return 'failed'
             except (LeaseLost, httpx.HTTPError):
                 raise

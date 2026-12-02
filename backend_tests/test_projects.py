@@ -38,6 +38,13 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([p['slug'] for p in self.client.get('/projects', headers=self.as_role('read')).json()], ['shop-api'])
         self.assertEqual(self.client.get('/projects/shop-api').json()['repository_url'], 'https://github.com/acme/shop-api.git')
 
+    def test_release_check_limits_have_defaults_and_can_change(self):
+        project = self.create()
+        self.assertEqual((project['check_path'], project['max_error_percent'], project['max_p95_ms']), ('/', 5, 1000))
+        changed = self.client.patch('/projects/shop-api', json={'expected_version': 1, 'check_path': '/api/status', 'max_p95_ms': 400})
+        self.assertEqual((changed.json()['check_path'], changed.json()['max_p95_ms'], changed.json()['version']), ('/api/status', 400, 2))
+        self.assertEqual(self.client.patch('/projects/shop-api', json={'expected_version': 2, 'max_error_percent': None}).status_code, 422)
+
     def test_roles(self):
         self.assertEqual(self.client.post('/projects', json=payload(), headers=self.as_role('read')).status_code, 403)
         self.assertEqual(self.client.post('/projects', json=payload(), headers=self.as_role('developer')).status_code, 201)
@@ -69,6 +76,8 @@ class ProjectTests(unittest.TestCase):
             payload(repository_url='https://github.com/a/b', branch='../main'),
             payload(repository_url='https://github.com/a/b', branch='main.lock'),
             payload(display_name=' padded '), payload(display_name=''), payload(unknown_field=1),
+            payload(check_path='no-slash'), payload(max_error_percent=51), payload(max_error_percent=-1),
+            payload(max_p95_ms=10), payload(max_p95_ms=20000),
         ]
         for case in cases:
             with self.subTest(case=case):

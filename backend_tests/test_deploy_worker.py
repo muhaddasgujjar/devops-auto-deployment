@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-from backend.deploy_manifests import diagnose, manifest, namespace_for, render
+from backend.deploy_manifests import diagnose, evaluate, manifest, namespace_for, render
 from backend.deploy_worker import DeployWorker
 from test_build_worker import FakeApi
 
@@ -188,6 +188,87 @@ class DeployWorkerTests(unittest.TestCase):
     def test_lost_lease_stops_quietly(self):
         api = FakeApi(lose_lease=True)
         self.assertEqual(DeployWorker({}, client=api, runner=Kubectl(), sleep=lambda s: None).process(deployment()), 'lease_lost')
+
+
+INGRESS = {'class_name': 'traefik', 'base_domain': 'apps.localtest.me', 'controller_namespace': 'kube-system',
+           'controller_labels': {'app.kubernetes.io/name': 'traefik'}, 'public_port': 8081, 'probe_origin': 'http://127.0.0.1:8081'}
+CHECKED = {**SETTINGS, 'check_path': '/', 'max_error_percent': 5, 'max_p95_ms': 1000}
+
+
+class IngressAndCheckTests(unittest.TestCase):
+    def test_ingress_routes_the_public_host_and_only_the_controller_may_connect(self):
+        items = {x['kind']: x for x in render(deployment(), INGRESS)}
+        rule = items['Ingress']['spec']['rules'][0]
+        self.assertEqual((items['Ingress']['spec']['ingressClassName'], rule['host']), ('traefik', 'shop-api.apps.localtest.me'))
+        self.assertEqual(rule['http']['paths'][0]['backend']['service'], {'name': 'app', 'port': {'name': 'http'}})
+        controller = items['NetworkPolicy']['spec']['ingress'][0]['from'][-1]
+        self.assertEqual(controller, {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'kube-system'}},
+                                      'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'traefik'}}})
+        self.assertNotIn('Ingress', {x['kind'] for x in render(deployment())}, 'no public address without ingress settings')
+
+    def test_evaluation_counts_server_errors_and_latency(self):
+        ok = evaluate([(200, 0.05)] * 39 + [(404, 0.01)], CHECKED)
+        self.assertTrue(ok['passed'], ok['summary'])
+        self.assertEqual((ok['errors'], ok['statuses']), (0, {'200': 39, '404': 1}), '4xx is the app answering, not an error')
+        errors = evaluate([(200, 0.05)] * 36 + [(500, 0.05)] * 3 + [(None, 5.0)], CHECKED)
+        self.assertFalse(errors['passed'])
+        self.assertEqual(errors['error_percent'], 10.0)
+        self.assertIn('10.0% of 40 requests to / failed (limit 5%)', errors['summary'])
+        slow = evaluate([(200, 0.1)] * 30 + [(200, 1.8)] * 10, CHECKED)
+        self.assertFalse(slow['passed'])
+        self.assertEqual(slow['p95_ms'], 1800)
+        self.assertIn('limit 1000 ms', slow['summary'])
+        self.assertFalse(evaluate([(None, 5.0)] * 5, CHECKED)['passed'], 'no responses at all must fail')
+
+
+class FakeHttp:
+    """Answers through the 'ingress': first `warmup` calls return 404 (route not ready), then status_for(path)."""
+    def __init__(self, status_for=lambda path: 200, warmup=0):
+        self.status_for, self.warmup, self.calls = status_for, warmup, []
+    def get(self, url, headers):
+        self.calls.append((url, headers['Host']))
+        if self.warmup:
+            self.warmup -= 1
+            return type('R', (), {'status_code': 404})()
+        return type('R', (), {'status_code': self.status_for(url.split('8081', 1)[1])})()
+
+
+class ReleaseCheckWorkerTests(unittest.TestCase):
+    def run_deploy(self, http, kubectl=None, previous=False):
+        api = FakeApi()
+        worker = DeployWorker({'stability_seconds': 0, 'ingress': INGRESS, 'check_requests': 20, 'route_wait_seconds': 30},
+                              client=api, runner=kubectl or Kubectl(), sleep=lambda s: None, http=http)
+        item = deployment(previous=previous, **{k: CHECKED[k] for k in ('check_path', 'max_error_percent', 'max_p95_ms')})
+        if previous:
+            item['previous']['settings'].update(check_path='/', max_error_percent=5, max_p95_ms=1000)
+        return worker.process(item), api
+
+    def test_passing_check_goes_live_with_public_url(self):
+        http = FakeHttp(warmup=2)
+        outcome, api = self.run_deploy(http)
+        self.assertEqual(outcome, 'live')
+        self.assertEqual(api.final['url'], 'http://shop-api.apps.localtest.me:8081')
+        self.assertEqual((api.final['checks']['requests'], api.final['checks']['passed']), (20, True))
+        self.assertTrue(all(host == 'shop-api.apps.localtest.me' and url.startswith('http://127.0.0.1:8081') for url, host in http.calls))
+        self.assertEqual(http.calls[2][0], 'http://127.0.0.1:8081/ready', 'waits on the readiness path before measuring')
+
+    def test_error_responses_roll_back_to_the_previous_version(self):
+        kubectl = Kubectl(rollouts=[True, True])
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 200 if path == '/ready' else 500), kubectl, previous=True)
+        self.assertEqual(outcome, 'rolled_back')
+        self.assertEqual((api.final['diagnosis']['cause'], api.final['checks']['error_percent']), ('release_check', 100.0))
+        self.assertIn('failed its release check', api.final['failure_reason'])
+        restored = kind(kubectl.applied[1], 'Ingress')
+        self.assertEqual(restored['spec']['rules'][0]['host'], 'shop-api.apps.localtest.me', 'restore keeps the public address')
+
+    def test_route_that_never_answers_fails_clearly(self):
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 503))
+        self.assertEqual((outcome, api.final['diagnosis']['cause']), ('failed', 'route'))
+        self.assertIn('did not start answering /ready', api.final['failure_reason'])
+
+    def test_probe_origin_must_be_local(self):
+        with self.assertRaises(ValueError):
+            DeployWorker({'ingress': {**INGRESS, 'probe_origin': 'http://203.0.113.5'}}, client=FakeApi(), runner=Kubectl())
 
 
 if __name__ == '__main__':

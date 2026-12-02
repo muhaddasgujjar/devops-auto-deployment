@@ -9,8 +9,14 @@ def namespace_for(slug):
     return 'rl-' + slug
 
 
-def render(deployment):
-    """Resources for one project version. Deterministic: the same deployment always renders identically."""
+def public_host(slug, ingress):
+    return f"{slug}.{ingress['base_domain']}"
+
+
+def render(deployment, ingress=None):
+    """Resources for one project version. Deterministic: the same deployment and ingress settings always render identically.
+
+    ingress (optional): {'class_name', 'base_domain', 'controller_namespace', 'controller_labels'} gives the project a public host."""
     slug, number, settings = deployment['project'], deployment['number'], deployment['settings']
     ns, port = namespace_for(slug), settings['port']
     selector = {'app.kubernetes.io/name': slug}
@@ -20,7 +26,7 @@ def render(deployment):
     cpu, memory, replicas = settings['cpu_millicores'], settings['memory_mib'], settings['replicas']
     probe = lambda path, **extra: {'httpGet': {'path': path, 'port': 'http'}, 'timeoutSeconds': 3, **extra}
     pod_labels = {**labels, 'release-lab/deployment': str(number), 'release-lab/build': str(deployment['build_number'])}
-    return [
+    resources = [
         {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': ns, 'labels': {
             **labels, 'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/warn': 'restricted'}}},
         # Room for every replica plus one surge pod during updates, and a little headroom for debug/probe pods.
@@ -55,15 +61,23 @@ def render(deployment):
                       }]}}}},
         {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels},
          'spec': {'selector': selector, 'ports': [{'name': 'http', 'port': 80, 'targetPort': 'http'}]}},
-        # Only same-namespace pods and namespaces labelled as ingress may connect. Egress isolation is Phase 2.
-        {'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'metadata': {'name': 'app-ingress', 'namespace': ns, 'labels': labels},
-         'spec': {'podSelector': {'matchLabels': selector}, 'policyTypes': ['Ingress'], 'ingress': [{'from': [
-             {'podSelector': {}}, {'namespaceSelector': {'matchLabels': {'release-lab/ingress': 'true'}}}]}]}},
     ]
+    # Only same-namespace pods, namespaces labelled as ingress and (when configured) the ingress controller pods may connect.
+    # Egress isolation is Phase 2.
+    sources = [{'podSelector': {}}, {'namespaceSelector': {'matchLabels': {'release-lab/ingress': 'true'}}}]
+    if ingress:
+        sources.append({'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': ingress['controller_namespace']}},
+                        'podSelector': {'matchLabels': dict(ingress['controller_labels'])}})
+        resources.append({'apiVersion': 'networking.k8s.io/v1', 'kind': 'Ingress', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels},
+                          'spec': {'ingressClassName': ingress['class_name'], 'rules': [{'host': public_host(slug, ingress), 'http': {'paths': [
+                              {'path': '/', 'pathType': 'Prefix', 'backend': {'service': {'name': 'app', 'port': {'name': 'http'}}}}]}}]}})
+    resources.append({'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'metadata': {'name': 'app-ingress', 'namespace': ns, 'labels': labels},
+                      'spec': {'podSelector': {'matchLabels': selector}, 'policyTypes': ['Ingress'], 'ingress': [{'from': sources}]}})
+    return resources
 
 
-def manifest(deployment):
-    document = {'apiVersion': 'v1', 'kind': 'List', 'items': render(deployment)}
+def manifest(deployment, ingress=None):
+    document = {'apiVersion': 'v1', 'kind': 'List', 'items': render(deployment, ingress)}
     text = json.dumps(document, sort_keys=True, separators=(',', ':'))
     return text, hashlib.sha256(text.encode()).hexdigest()
 
@@ -113,3 +127,39 @@ def diagnose(pods, settings, image):
     else:
         summary = problems[0]['hint']
     return {'summary': summary, 'cause': problems[0]['kind'] if problems else 'timeout', 'problems': problems[:10]}
+
+
+# ---------------------------------------------------------------------------- release checks
+def percentile(values, fraction):
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    return ordered[min(len(ordered) - 1, max(0, round(fraction * len(ordered) + 0.5) - 1))]
+
+
+def evaluate(samples, settings):
+    """samples: [(status or None, seconds)]. Errors are 5xx, timeouts and connection failures; 4xx is the app's answer."""
+    total = len(samples)
+    errors = sum(1 for status, _ in samples if status is None or status >= 500)
+    latencies = [seconds * 1000 for status, seconds in samples if status is not None]
+    error_percent = round(100 * errors / total, 1) if total else 100.0
+    p95 = percentile(latencies, 0.95)
+    p50 = percentile(latencies, 0.50)
+    statuses = {}
+    for status, _ in samples:
+        key = str(status) if status is not None else 'no response'
+        statuses[key] = statuses.get(key, 0) + 1
+    error_ok = error_percent <= settings['max_error_percent']
+    latency_ok = p95 is not None and p95 <= settings['max_p95_ms']
+    result = {'path': settings['check_path'], 'requests': total, 'errors': errors, 'error_percent': error_percent,
+              'p50_ms': round(p50) if p50 is not None else None, 'p95_ms': round(p95) if p95 is not None else None,
+              'max_error_percent': settings['max_error_percent'], 'max_p95_ms': settings['max_p95_ms'],
+              'statuses': statuses, 'passed': error_ok and latency_ok}
+    problems = []
+    if not error_ok:
+        problems.append(f"{error_percent}% of {total} requests to {settings['check_path']} failed (limit {settings['max_error_percent']}%)")
+    if not latency_ok:
+        problems.append(f"95% of responses took up to {round(p95) if p95 is not None else 'n/a'} ms (limit {settings['max_p95_ms']} ms)")
+    result['summary'] = ('Release check passed: ' if result['passed'] else 'Release check failed: ') + (
+        '; '.join(problems) if problems else f"{error_percent}% errors, p95 {result['p95_ms']} ms over {total} requests")
+    return result

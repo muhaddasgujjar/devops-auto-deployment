@@ -105,6 +105,17 @@ class ProjectDeploymentTests(unittest.TestCase):
         self.assertEqual(self.states(), {1: 'superseded', 2: 'live'})
         self.assertEqual(self.event(second, logs=[]).status_code, 409, 'finished deployments reject reports')
 
+    def test_public_address_and_check_results_are_recorded(self):
+        self.project(); self.build(1); self.deploy(1)
+        job = self.claim()
+        self.assertEqual((job['settings']['check_path'], job['settings']['max_error_percent']), ('/', 5), 'limits are frozen with the settings')
+        self.event(job, state='verifying', manifest_sha256=MANIFEST)
+        checks = {'requests': 40, 'error_percent': 0.0, 'p95_ms': 42, 'passed': True}
+        self.assertEqual(self.event(job, state='live', url='http://evil.example.com/path').status_code, 422, 'URL must be a bare origin')
+        self.assertEqual(self.event(job, state='live', url='http://shop-api.apps.localtest.me:8081', checks=checks).status_code, 200)
+        detail = self.client.get('/projects/shop-api/deployments/1').json()
+        self.assertEqual((detail['url'], detail['checks']['p95_ms']), ('http://shop-api.apps.localtest.me:8081', 42))
+
     def test_settings_change_allows_redeploying_the_same_build(self):
         self.project(); self.build(1); self.go_live(1)
         self.client.patch('/projects/shop-api', json={'expected_version': 1, 'replicas': 3})

@@ -198,6 +198,9 @@ class ProjectFields(Contract):
     cpu_millicores: int | None = Field(default=None, ge=50, le=2000)
     memory_mib: int | None = Field(default=None, ge=64, le=2048)
     env: dict[str, str] | None = None
+    check_path: HttpPath | None = None
+    max_error_percent: int | None = Field(default=None, ge=0, le=50)
+    max_p95_ms: int | None = Field(default=None, ge=50, le=10000)
 
     # Field validators (not a model validator) so every invalid field is reported in one response.
     _env = field_validator('env')(check_env)
@@ -222,6 +225,9 @@ class ProjectCreate(ProjectFields):
     cpu_millicores: int = Field(default=250, ge=50, le=2000)
     memory_mib: int = Field(default=256, ge=64, le=2048)
     env: dict[str, str] = Field(default_factory=dict)
+    check_path: HttpPath = '/'
+    max_error_percent: int = Field(default=5, ge=0, le=50)
+    max_p95_ms: int = Field(default=1000, ge=50, le=10000)
 
     @model_validator(mode='after')
     def available_name(self):
@@ -240,7 +246,8 @@ class ProjectUpdate(ProjectFields):
     def has_change(self):
         if not (self.model_fields_set - {'expected_version'}):
             raise ValueError('Supply at least one field to change')
-        for name in ('display_name', 'port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env'):
+        for name in ('display_name', 'port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env',
+                     'check_path', 'max_error_percent', 'max_p95_ms'):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f'{name} cannot be cleared')
         if ('repository_url' in self.model_fields_set) != ('branch' in self.model_fields_set):
@@ -312,9 +319,13 @@ class DeployEvent(Contract):
     diagnosis: dict | None = None
     failure_stage: Literal['applying', 'verifying'] | None = None
     failure_reason: str | None = Field(default=None, min_length=1, max_length=800)
+    url: str | None = Field(default=None, max_length=300, pattern=r'^https?://[a-z0-9.-]+(:[0-9]{1,5})?/?$')
+    checks: dict | None = None
 
     @model_validator(mode='after')
     def consistent(self):
+        if self.checks is not None and len(json.dumps(self.checks)) > 20000:
+            raise ValueError('Release check results are too large')
         failing = self.state in ('failed', 'rolled_back')
         if failing != (self.failure_reason is not None) or failing != (self.failure_stage is not None):
             raise ValueError('failure_stage and failure_reason are required exactly when the deployment failed or was rolled back')

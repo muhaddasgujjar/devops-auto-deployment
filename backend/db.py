@@ -1,6 +1,6 @@
 from sqlalchemy import MetaData, create_engine, select, text
 
-HEAD = '0006_project_deployments'
+HEAD = '0007_release_checks'
 
 
 class Database:

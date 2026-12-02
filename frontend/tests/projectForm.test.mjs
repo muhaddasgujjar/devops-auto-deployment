@@ -4,13 +4,14 @@ import { buildSteps, duration, deploySteps } from '../src/presentation.mjs';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
-  port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' } };
+  port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' },
+  check_path: '/', max_error_percent: 5, max_p95_ms: 1000 };
 const form = overrides => ({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop API', ...overrides });
 
 test('defaults are valid and match the API defaults', () => {
   assert.deepEqual(validate(form({}), { creating: true }), {});
   assert.deepEqual(createPayload(form({})), { slug: 'shop-api', display_name: 'Shop API', port: 8080, health_path: '/healthz',
-    readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: {} });
+    readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, check_path: '/', max_error_percent: 5, max_p95_ms: 1000, env: {} });
 });
 
 test('names follow the same rules as the API', () => {
@@ -72,4 +73,9 @@ test('deployment progress shows the stage that failed', () => {
   assert.equal(steps({ state: 'rolled_back', failure_stage: 'verifying' }), 'done,done,failed,pending');
   assert.equal(steps({ state: 'failed', failure_stage: 'applying' }), 'done,failed,pending,pending');
   assert.equal(steps({ state: 'live' }), 'done,done,done,done');
+});
+
+test('release check limits are validated like the API', () => {
+  const errors = validate({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop', check_path: 'status', max_error_percent: '60', max_p95_ms: '20' }, { creating: true });
+  assert.deepEqual(Object.keys(errors).sort(), ['check_path', 'max_error_percent', 'max_p95_ms']);
 });

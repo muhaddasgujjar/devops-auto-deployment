@@ -14,7 +14,8 @@ TERMINAL = ('live', 'failed', 'rolled_back', 'superseded')
 NEXT = {'applying': {'verifying'}, 'verifying': {'live'}}
 LEASE_SECONDS = 120
 MAX_LOG_LINES = 5000
-SETTINGS = ('port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env')
+SETTINGS = ('port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env',
+            'check_path', 'max_error_percent', 'max_p95_ms')
 
 
 class DeploymentNotFound(LookupError):
@@ -164,6 +165,10 @@ class DeploymentService:
                 values['manifest_sha256'] = envelope.manifest_sha256
             if envelope.diagnosis is not None:
                 values['diagnosis'] = envelope.diagnosis
+            if envelope.url is not None:
+                values['url'] = envelope.url
+            if envelope.checks is not None:
+                values['checks'] = envelope.checks
             if target in TERMINAL:
                 values.update(state=target, lease_id=None, lease_until=None, finished_at=now)
                 if target == 'live':

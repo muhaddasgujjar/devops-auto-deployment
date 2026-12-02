@@ -2,13 +2,14 @@
 // this only lets people see mistakes before submitting.
 
 export const RESERVED = ['release-demo', 'default', 'argocd', 'monitoring', 'jenkins', 'demo-dev', 'platform', 'system'];
-export const DEFAULTS = { port: 8080, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256 };
+export const DEFAULTS = { port: 8080, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256,
+  check_path: '/', max_error_percent: 5, max_p95_ms: 1000 };
 const SLUG = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
 const PATH = /^\/[A-Za-z0-9._~/-]{0,200}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const SECRET_LIKE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)/;
 const RESERVED_ENV = /^(APP_REVISION|DEMO_MODE|DEMO_FAULT_FILE|KUBERNETES_.*)$/;
-const LIMITS = { port: [1024, 65535], replicas: [1, 5], cpu_millicores: [50, 2000], memory_mib: [64, 2048] };
+const LIMITS = { port: [1024, 65535], replicas: [1, 5], cpu_millicores: [50, 2000], memory_mib: [64, 2048], max_error_percent: [0, 50], max_p95_ms: [50, 10000] };
 
 export function emptyForm() {
   return { slug: '', display_name: '', repository_url: '', branch: '', ...Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(v)])), env: [] };
@@ -19,6 +20,7 @@ export function formFromProject(project) {
     slug: project.slug, display_name: project.display_name, repository_url: project.repository_url || '', branch: project.branch || '',
     port: String(project.port), health_path: project.health_path, readiness_path: project.readiness_path,
     replicas: String(project.replicas), cpu_millicores: String(project.cpu_millicores), memory_mib: String(project.memory_mib),
+    check_path: project.check_path ?? '/', max_error_percent: String(project.max_error_percent ?? 5), max_p95_ms: String(project.max_p95_ms ?? 1000),
     env: Object.entries(project.env || {}).map(([name, value]) => ({ name, value })),
   };
 }
@@ -59,7 +61,7 @@ export function validate(form, { creating }) {
     const value = integer(form[field]);
     if (!Number.isInteger(value) || value < min || value > max) errors[field] = `Enter a whole number from ${min} to ${max}.`;
   }
-  for (const field of ['health_path', 'readiness_path'])
+  for (const field of ['health_path', 'readiness_path', 'check_path'])
     if (!PATH.test(form[field])) errors[field] = 'Use an absolute path such as /healthz (letters, digits, . _ ~ / - only).';
   const names = new Set(); const envErrors = [];
   if (form.env.length > 50) errors.env = 'At most 50 environment variables are supported.';
@@ -83,6 +85,7 @@ export function toSettings(form) {
     display_name: form.display_name, repository_url: repo || null, branch: branch || null,
     port: integer(form.port), health_path: form.health_path, readiness_path: form.readiness_path,
     replicas: integer(form.replicas), cpu_millicores: integer(form.cpu_millicores), memory_mib: integer(form.memory_mib),
+    check_path: form.check_path, max_error_percent: integer(form.max_error_percent), max_p95_ms: integer(form.max_p95_ms),
     env: Object.fromEntries(form.env.map(row => [row.name, row.value])),
   };
 }
