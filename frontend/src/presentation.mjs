@@ -8,11 +8,12 @@ export const statusNames = {
   post_promotion_incident: 'Post-promotion incident', recovery_failed: 'Recovery failed',
   observation_unavailable: 'Controller observation unavailable', monitor_unavailable: 'Monitoring worker unavailable',
   telemetry_unavailable: 'Prometheus unavailable', workload_signal: 'Workload signal',
+  active: 'Active', archived: 'Archived',
 };
 
 export function label(status) { return statusNames[status] || status || 'Unknown'; }
 export function tone(status) {
-  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved'].includes(status)) return 'good';
+  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved', 'active'].includes(status)) return 'good';
   if (['rejected', 'readiness_aborted', 'aborted', 'FAILURE', 'Failed', 'failed', 'firing', 'dead'].includes(status)) return 'bad';
   if (['inconclusive', 'telemetry_error', 'Error', 'Inconclusive', 'excluded', 'stale', 'unavailable', 'api_unavailable', 'historical', 'proposed', 'applying', 'verifying'].includes(status)) return 'warn';
   return 'muted';

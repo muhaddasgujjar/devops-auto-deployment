@@ -11,8 +11,11 @@ RUNTIME = 'release_state_runtime'
 MIGRATOR = 'release_state_migrator'
 TABLES = ('projects', 'environments', 'builds', 'artifacts', 'releases', 'analyses',
           'observations', 'incoming_events', 'audit', 'alembic_version', 'recoveries', 'health_windows', 'recovery_events',
-          'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events')
+          'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events',
+          'project_settings', 'project_audit')
 UPDATES = {
+    'project_settings': ('display_name', 'state', 'version', 'repository_url', 'branch', 'port', 'health_path',
+                         'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env', 'updated_by', 'updated_at'),
     'monitoring_state': ('checked_at','telemetry_available','native_alerts'),
     'monitoring_alerts': ('state','generation','data','updated_at'),
     'notification_outbox': ('state','attempts','next_attempt_at','lease_id','lease_until','delivered_at'),
@@ -79,7 +82,7 @@ def configure_database(conn):
                          "WHERE table_schema='public' AND table_name=%s", (table,)).fetchall()}
             conn.execute(sql.SQL('GRANT UPDATE ({}) ON public.{} TO {}').format(
                 sql.SQL(',').join(sql.Identifier(c) for c in UPDATES[table] if c in existing), sql.Identifier(table), sql.Identifier(RUNTIME)))
-    for sequence in ('audit_id_seq','notification_outbox_sequence_seq'):
+    for sequence in ('audit_id_seq','notification_outbox_sequence_seq','project_audit_id_seq'):
         if conn.execute('SELECT to_regclass(%s)',('public.'+sequence,)).fetchone()[0]:
             conn.execute(sql.SQL('ALTER SEQUENCE public.{} OWNER TO {}').format(sql.Identifier(sequence),sql.Identifier(MIGRATOR)))
             conn.execute(sql.SQL('GRANT USAGE, SELECT ON SEQUENCE public.{} TO {}').format(sql.Identifier(sequence),sql.Identifier(RUNTIME)))

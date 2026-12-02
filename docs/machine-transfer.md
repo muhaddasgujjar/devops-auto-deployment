@@ -113,7 +113,7 @@ by reviewed configuration rather than killing unknown processes.
    $PY -m scripts.validate_backend
    ```
 
-   Fresh installation upgrades directly to `0003_monitoring`. The populated
+   Fresh installation upgrades directly to `0004_projects`. The populated
    M7/M8 rehearsal scripts expect specific older revisions; do not run those
    one-time upgrades on a fresh database already at head.
 5. Build the portal with the pinned Node image or matching Node toolchain, using

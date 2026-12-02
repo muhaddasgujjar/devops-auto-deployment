@@ -1,7 +1,9 @@
+import re
+from urllib.parse import urlsplit
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Sha = Annotated[str, Field(pattern=r'^[a-f0-9]{40}$')]
 DigestImage = Annotated[str, Field(pattern=r'^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$', max_length=512)]
@@ -135,3 +137,117 @@ class DeliveryResult(Contract):
     receipt_id: str | None = Field(default=None,max_length=64)
     receipt_sha256: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
     result: Literal['receiver_acknowledged','receiver_unavailable','invalid_receipt']
+
+
+# Project onboarding. Names become Kubernetes labels/namespaces later, so they follow DNS-1123.
+ProjectSlug = Annotated[str, Field(pattern=r'^[a-z][a-z0-9-]{1,38}[a-z0-9]$')]
+HttpPath = Annotated[str, Field(pattern=r'^/[A-Za-z0-9._~/-]{0,200}$')]
+RESERVED_PROJECTS = {'release-demo', 'default', 'argocd', 'monitoring', 'jenkins', 'demo-dev', 'platform', 'system'}
+SECRET_LIKE = re.compile(r'(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)')
+RESERVED_ENV = re.compile(r'^(APP_REVISION|DEMO_MODE|DEMO_FAULT_FILE|KUBERNETES_.*)$')
+
+
+def check_env(env):
+    if env is None:
+        return env
+    if len(env) > 50:
+        raise ValueError('At most 50 environment variables are supported')
+    for name, value in env.items():
+        if not re.fullmatch(r'[A-Z_][A-Z0-9_]{0,63}', name):
+            raise ValueError(f'Environment variable {name!r} must be UPPER_SNAKE_CASE (max 64 characters)')
+        if RESERVED_ENV.match(name):
+            raise ValueError(f'Environment variable {name!r} is reserved by the platform')
+        if SECRET_LIKE.search(name):
+            raise ValueError(f'Environment variable {name!r} looks like a secret; secrets are not stored in project settings')
+        if len(value) > 4096 or '\x00' in value:
+            raise ValueError(f'Environment variable {name!r} value is too long or contains NUL')
+    return env
+
+
+def check_repository(url):
+    if url is None:
+        return url
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or not parts.hostname or parts.query or parts.fragment or len(url) > 500:
+        raise ValueError('Repository must be a plain https:// URL without query or fragment')
+    if parts.username or parts.password or '@' in parts.netloc:
+        raise ValueError('Repository URL must not embed credentials')
+    if parts.path in ('', '/') or any(c.isspace() for c in url):
+        raise ValueError('Repository URL must name a repository path')
+    return url
+
+
+def check_branch(branch):
+    if branch is None:
+        return branch
+    if (not re.fullmatch(r'[A-Za-z0-9._/-]{1,200}', branch) or '..' in branch or branch.startswith(('/', '-', '.'))
+            or branch.endswith(('/', '.lock', '.')) or '//' in branch):
+        raise ValueError('Branch is not a valid Git branch name')
+    return branch
+
+
+class ProjectFields(Contract):
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    repository_url: str | None = None
+    branch: str | None = None
+    port: int | None = Field(default=None, ge=1024, le=65535)
+    health_path: HttpPath | None = None
+    readiness_path: HttpPath | None = None
+    replicas: int | None = Field(default=None, ge=1, le=5)
+    cpu_millicores: int | None = Field(default=None, ge=50, le=2000)
+    memory_mib: int | None = Field(default=None, ge=64, le=2048)
+    env: dict[str, str] | None = None
+
+    # Field validators (not a model validator) so every invalid field is reported in one response.
+    _env = field_validator('env')(check_env)
+    _repository = field_validator('repository_url')(check_repository)
+    _branch = field_validator('branch')(check_branch)
+
+    @field_validator('display_name')
+    @classmethod
+    def clean_name(cls, value):
+        if value is not None and (value != value.strip() or any(ord(c) < 32 for c in value)):
+            raise ValueError('Display name must not have surrounding spaces or control characters')
+        return value
+
+
+class ProjectCreate(ProjectFields):
+    slug: ProjectSlug
+    display_name: str = Field(min_length=1, max_length=80)
+    port: int = Field(default=8080, ge=1024, le=65535)
+    health_path: HttpPath = '/healthz'
+    readiness_path: HttpPath = '/readyz'
+    replicas: int = Field(default=2, ge=1, le=5)
+    cpu_millicores: int = Field(default=250, ge=50, le=2000)
+    memory_mib: int = Field(default=256, ge=64, le=2048)
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode='after')
+    def available_name(self):
+        if self.slug in RESERVED_PROJECTS or self.slug.startswith('kube-') or '--' in self.slug:
+            raise ValueError(f'Project name {self.slug!r} is reserved or not allowed')
+        if (self.repository_url is None) != (self.branch is None):
+            raise ValueError('Supply repository_url and branch together')
+        return self
+
+
+class ProjectUpdate(ProjectFields):
+    expected_version: int = Field(ge=1)
+    # Explicit null clears the repository; omitted fields stay unchanged.
+
+    @model_validator(mode='after')
+    def has_change(self):
+        if not (self.model_fields_set - {'expected_version'}):
+            raise ValueError('Supply at least one field to change')
+        for name in ('display_name', 'port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env'):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f'{name} cannot be cleared')
+        if ('repository_url' in self.model_fields_set) != ('branch' in self.model_fields_set):
+            raise ValueError('Change repository_url and branch together')
+        if (self.repository_url is None) != (self.branch is None):
+            raise ValueError('Supply repository_url and branch together, or set both to null')
+        return self
+
+
+class ProjectArchive(Contract):
+    expected_version: int = Field(ge=1)
