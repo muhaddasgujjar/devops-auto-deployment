@@ -1,0 +1,84 @@
+name: End-to-end build and deploy
+
+# Runs the real API, build worker and deploy worker against PostgreSQL, Docker, a local registry,
+# Trivy and a k3d Kubernetes cluster, using the public sample app on the e2e/sample-app branch.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: ['feature/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      K3D_VERSION: v5.8.3
+      E2E_REGISTRY: k3d-registry.localhost:5001
+      E2E_KUBE_CONTEXT: k3d-e2e
+      E2E_INGRESS_PORT: '8081'
+      E2E_OUTPUT: ${{ github.workspace }}/output/e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements-backend.txt
+
+      - name: Install Trivy (version pinned in versions.json)
+        run: |
+          version=$(python -c 'import json; print(json.load(open("versions.json"))["trivy"])')
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin "v${version}"
+          trivy --version
+
+      - name: Create registry and k3d cluster
+        run: |
+          curl -sfL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG="${K3D_VERSION}" bash
+          # The same registry name must work from the runner (push) and from the cluster (pull).
+          echo "127.0.0.1 k3d-registry.localhost" | sudo tee -a /etc/hosts
+          k3d registry create registry.localhost --port 5001
+          # Port 8081 on the runner reaches the cluster's built-in Traefik ingress controller.
+          k3d cluster create e2e --registry-use k3d-registry.localhost:5001 --agents 0 -p '8081:80@loadbalancer' --wait --timeout 180s
+          kubectl --context k3d-e2e wait --for=condition=Ready nodes --all --timeout=120s
+          kubectl --context k3d-e2e get nodes -o wide
+          # k3s installs Traefik shortly after the node is ready; wait for it to exist, then to be ready.
+          for i in $(seq 1 60); do kubectl --context k3d-e2e -n kube-system get deployment/traefik >/dev/null 2>&1 && break; sleep 5; done
+          kubectl --context k3d-e2e -n kube-system rollout status deployment/traefik --timeout=180s
+
+      - name: Run end-to-end scenario
+        run: python -u -m scripts.e2e_deploy
+
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl --context k3d-e2e get all,ingress,networkpolicy,events -n rl-e2e-sample || true
+          kubectl --context k3d-e2e -n kube-system get pods -l app.kubernetes.io/name=traefik --show-labels || true
+          kubectl --context k3d-e2e describe pods -n rl-e2e-sample || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            output/e2e/*.json
+            output/e2e/*.log
+          if-no-files-found: warn

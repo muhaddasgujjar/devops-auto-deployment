@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildSteps, duration, deploySteps } from '../src/presentation.mjs';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
-  port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' } };
+  port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' },
+  check_path: '/', max_error_percent: 5, max_p95_ms: 1000 };
 const form = overrides => ({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop API', ...overrides });
 
 test('defaults are valid and match the API defaults', () => {
   assert.deepEqual(validate(form({}), { creating: true }), {});
   assert.deepEqual(createPayload(form({})), { slug: 'shop-api', display_name: 'Shop API', port: 8080, health_path: '/healthz',
-    readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: {} });
+    readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, check_path: '/', max_error_percent: 5, max_p95_ms: 1000, env: {} });
 });
 
 test('names follow the same rules as the API', () => {
@@ -52,4 +54,28 @@ test('server field errors map onto the form', () => {
   assert.deepEqual(serverErrors([{ field: 'port', message: 'too low' }, { field: 'env', message: 'secret' }, { field: 'body', message: 'x' }]),
     { port: 'too low', env: 'secret', form: 'x' });
   assert.deepEqual(serverErrors('not a list'), {});
+});
+
+test('build progress shows where a build stopped', () => {
+  const steps = build => buildSteps(build).map(s => s.status).join(',');
+  assert.equal(steps({ state: 'building', started_at: 'x' }), 'done,done,current,pending,pending');
+  assert.equal(steps({ state: 'failed', failure_stage: 'fetching', started_at: 'x' }), 'done,failed,pending,pending,pending');
+  assert.equal(steps({ state: 'failed', failure_stage: 'scanning', started_at: 'x' }), 'done,done,done,failed,pending');
+  assert.equal(steps({ state: 'succeeded', scan: null }), 'done,done,done,skipped,done');
+  assert.equal(steps({ state: 'succeeded', scan: { high: 0 } }), 'done,done,done,done,done');
+  assert.equal(duration(null, null), '—');
+  assert.equal(duration('2026-01-01T00:00:00Z', '2026-01-01T00:01:05Z'), '1m 5s');
+});
+
+test('deployment progress shows the stage that failed', () => {
+  const steps = item => deploySteps(item).map(s => s.status).join(',');
+  assert.equal(steps({ state: 'verifying' }), 'done,done,current,pending');
+  assert.equal(steps({ state: 'rolled_back', failure_stage: 'verifying' }), 'done,done,failed,pending');
+  assert.equal(steps({ state: 'failed', failure_stage: 'applying' }), 'done,failed,pending,pending');
+  assert.equal(steps({ state: 'live' }), 'done,done,done,done');
+});
+
+test('release check limits are validated like the API', () => {
+  const errors = validate({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop', check_path: 'status', max_error_percent: '60', max_p95_ms: '20' }, { creating: true });
+  assert.deepEqual(Object.keys(errors).sort(), ['check_path', 'max_error_percent', 'max_p95_ms']);
 });

@@ -1,0 +1,275 @@
+"""Manifest rendering, rollout diagnosis and the deploy worker against a scripted kubectl."""
+import json
+import unittest
+from pathlib import Path
+
+from backend.deploy_manifests import diagnose, evaluate, manifest, namespace_for, render
+from backend.deploy_worker import DeployWorker
+from test_build_worker import FakeApi
+
+IMAGE = 'localhost:5001/shop-api@sha256:' + '1' * 64
+OLD_IMAGE = 'localhost:5001/shop-api@sha256:' + '0' * 64
+SETTINGS = {'port': 3000, 'health_path': '/healthz', 'readiness_path': '/ready', 'replicas': 2,
+            'cpu_millicores': 500, 'memory_mib': 256, 'env': {'LOG_LEVEL': 'info'}}
+
+
+def deployment(previous=False, **settings):
+    item = {'id': 'dep-1', 'lease_id': 'l' * 36, 'project': 'shop-api', 'number': 4, 'build_number': 9, 'image': IMAGE,
+            'settings': {**SETTINGS, **settings}, 'previous': None}
+    if previous:
+        item['previous'] = {'number': 3, 'build_number': 8, 'image': OLD_IMAGE, 'settings': {**SETTINGS, 'replicas': 1}}
+    return item
+
+
+def pod(name, ready=True, restarts=0, waiting=None, terminated=None, started=True, scheduled=True, message=''):
+    status = {'name': 'app', 'ready': ready, 'started': started, 'restartCount': restarts,
+              'state': {'waiting': {'reason': waiting, 'message': message}} if waiting else {'running': {}},
+              'lastState': {'terminated': terminated} if terminated else {}}
+    conditions = [] if scheduled else [{'type': 'PodScheduled', 'status': 'False', 'message': '0/1 nodes are available: Insufficient memory.'}]
+    return {'metadata': {'name': name}, 'status': {'containerStatuses': [] if not scheduled else [status], 'conditions': conditions}}
+
+
+class RenderTests(unittest.TestCase):
+    def setUp(self):
+        self.items = {x['kind']: x for x in render(deployment())}
+        self.container = self.items['Deployment']['spec']['template']['spec']['containers'][0]
+
+    def test_project_gets_its_own_isolated_namespace(self):
+        self.assertEqual(namespace_for('shop-api'), 'rl-shop-api')
+        self.assertEqual({x['metadata'].get('namespace', x['metadata']['name']) for x in self.items.values()}, {'rl-shop-api'})
+        self.assertEqual(self.items['Namespace']['metadata']['labels']['pod-security.kubernetes.io/enforce'], 'baseline')
+        self.assertIn('NetworkPolicy', self.items)
+        self.assertEqual(self.items['ResourceQuota']['spec']['hard'], {'pods': '7', 'limits.cpu': '1700m', 'limits.memory': '896Mi'})
+        self.assertEqual(self.items['LimitRange']['spec']['limits'][0]['default'], {'cpu': '100m', 'memory': '64Mi'})
+
+    def test_image_is_pinned_and_settings_are_applied(self):
+        spec = self.items['Deployment']['spec']
+        self.assertEqual((self.container['image'], spec['replicas']), (IMAGE, 2))
+        self.assertEqual(self.container['ports'], [{'name': 'http', 'containerPort': 3000}])
+        self.assertEqual(self.container['readinessProbe']['httpGet']['path'], '/ready')
+        self.assertEqual(self.container['livenessProbe']['httpGet']['path'], '/healthz')
+        self.assertEqual(self.container['resources']['limits'], {'cpu': '500m', 'memory': '256Mi'})
+        self.assertEqual(spec['strategy']['rollingUpdate'], {'maxUnavailable': 0, 'maxSurge': 1})
+        self.assertEqual({e['name']: e['value'] for e in self.container['env']}, {'LOG_LEVEL': 'info', 'PORT': '3000'})
+
+    def test_explicit_port_variable_wins(self):
+        container = {x['kind']: x for x in render(deployment(env={'PORT': '9000'}))}['Deployment']['spec']['template']['spec']['containers'][0]
+        self.assertEqual({e['name']: e['value'] for e in container['env']}['PORT'], '9000')
+
+    def test_hardening(self):
+        pod_spec = self.items['Deployment']['spec']['template']['spec']
+        self.assertFalse(pod_spec['automountServiceAccountToken'])
+        self.assertEqual(pod_spec['securityContext']['seccompProfile'], {'type': 'RuntimeDefault'})
+        self.assertEqual(self.container['securityContext'], {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}})
+
+    def test_rendering_is_deterministic_and_tracks_changes(self):
+        self.assertEqual(manifest(deployment())[1], manifest(deployment())[1])
+        self.assertNotEqual(manifest(deployment())[1], manifest(deployment(replicas=3))[1])
+        self.assertEqual(json.loads(manifest(deployment())[0])['kind'], 'List')
+
+
+class DiagnoseTests(unittest.TestCase):
+    def cause(self, *pods):
+        return diagnose({'items': list(pods)}, SETTINGS, IMAGE)
+
+    def test_common_failures_get_specific_advice(self):
+        self.assertIn('could not download', self.cause(pod('a', ready=False, started=False, waiting='ImagePullBackOff'))['summary'])
+        crash = self.cause(pod('a', ready=False, waiting='CrashLoopBackOff', restarts=4, terminated={'exitCode': 1, 'reason': 'Error'}))
+        self.assertEqual(crash['cause'], 'crashing')
+        self.assertIn('code 1', crash['problems'][0]['message'])
+        self.assertIn('256 MiB', self.cause(pod('a', ready=False, terminated={'reason': 'OOMKilled', 'exitCode': 137}))['summary'])
+        self.assertIn('no room', self.cause(pod('a', scheduled=False))['summary'])
+        not_ready = self.cause(pod('a', ready=False))
+        self.assertEqual(not_ready['cause'], 'not_ready')
+        self.assertIn('GET /ready on port 3000', not_ready['summary'])
+        self.assertEqual(self.cause()['cause'], 'timeout')
+
+    def test_most_fundamental_cause_is_reported_first(self):
+        result = self.cause(pod('a', ready=False), pod('b', ready=False, started=False, waiting='ErrImagePull'))
+        self.assertEqual(result['cause'], 'image_pull')
+
+
+def kind(document, name):
+    return next(x for x in document['items'] if x['kind'] == name)
+
+
+class Kubectl:
+    """Scripted kubectl: records applied manifests and answers rollout/pod queries in sequence."""
+    def __init__(self, apply_ok=True, rollouts=(True,), pods=None, logs=()):
+        self.apply_ok, self.rollouts, self.logs = apply_ok, list(rollouts), list(logs)
+        self.pods = list(pods or [[pod('app-1'), pod('app-2')]] * 3)
+        self.applied, self.commands = [], []
+
+    def run(self, args, *, on_line, timeout, cwd=None, env=None, should_stop=lambda: False, tick=lambda: None):
+        self.commands.append(' '.join(args))
+        if 'apply' in args:
+            self.applied.append(json.loads(Path(args[args.index('-f') + 1]).read_text()))
+            on_line('deployment.apps/app serverside-applied' if self.apply_ok else 'Error from server (Forbidden): quota exceeded')
+            return 0 if self.apply_ok else 1
+        if 'rollout' in args:
+            ok = self.rollouts.pop(0) if self.rollouts else True
+            on_line('deployment "app" successfully rolled out' if ok else 'error: timed out waiting for the condition')
+            return 0 if ok else 1
+        if 'get' in args and 'pods' in args:
+            on_line(json.dumps({'items': self.pods.pop(0) if self.pods else []})); return 0
+        if 'logs' in args:
+            for line in self.logs: on_line(line)
+            return 0
+        if 'scale' in args:
+            on_line('deployment.apps/app scaled'); return 0
+        raise AssertionError(f'unexpected kubectl {args}')
+
+
+class DeployWorkerTests(unittest.TestCase):
+    def run_deploy(self, kubectl, item):
+        api = FakeApi()
+        outcome = DeployWorker({'stability_seconds': 0}, client=api, runner=kubectl, sleep=lambda s: None).process(item)
+        return outcome, api
+
+    def test_successful_deploy_goes_live(self):
+        kubectl = Kubectl()
+        outcome, api = self.run_deploy(kubectl, deployment())
+        self.assertEqual((outcome, api.states), ('live', ['verifying', 'live']))
+        self.assertEqual(api.events[[e.get('state') for e in api.events].index('verifying')]['manifest_sha256'], manifest(deployment())[1])
+        self.assertEqual(kind(kubectl.applied[0], 'Deployment')['spec']['template']['spec']['containers'][0]['image'], IMAGE)
+        self.assertTrue(any('--server-side' in c and '--field-manager=release-lab' in c for c in kubectl.commands))
+
+    def test_rejected_apply_fails_with_kubernetes_message(self):
+        outcome, api = self.run_deploy(Kubectl(apply_ok=False), deployment())
+        self.assertEqual((outcome, api.final['failure_stage']), ('failed', 'applying'))
+        self.assertIn('quota exceeded', ' '.join(api.lines))
+
+    def test_missing_kubectl_and_unreachable_cluster_are_named(self):
+        class Missing(Kubectl):
+            def run(inner, args, **kw):
+                return 127 if 'apply' in args else super().run(args, **kw)
+        class Offline(Kubectl):
+            def run(inner, args, *, on_line, **kw):
+                if 'apply' in args:
+                    on_line('error: Unable to connect to the server: dial tcp 127.0.0.1:6443: connectex: refused'); return 1
+                return super().run(args, on_line=on_line, **kw)
+        self.assertIn('kubectl is not installed', self.run_deploy(Missing(), deployment())[1].final['failure_reason'])
+        self.assertIn('cannot reach the Kubernetes cluster', self.run_deploy(Offline(), deployment())[1].final['failure_reason'])
+
+    def test_first_deploy_that_crashes_is_diagnosed_and_stopped(self):
+        crashing = [pod('app-1', ready=False, waiting='CrashLoopBackOff', restarts=3, terminated={'exitCode': 1, 'reason': 'Error'})]
+        kubectl = Kubectl(rollouts=[False], pods=[crashing], logs=['Traceback (most recent call last):', 'KeyError: DATABASE_URL'])
+        outcome, api = self.run_deploy(kubectl, deployment())
+        self.assertEqual(outcome, 'failed')
+        self.assertEqual(api.final['diagnosis']['cause'], 'crashing')
+        self.assertEqual(api.final['diagnosis']['logs'][-1], 'KeyError: DATABASE_URL')
+        self.assertIn('scaled to zero', api.final['failure_reason'])
+        self.assertIn('app> KeyError: DATABASE_URL', api.lines)
+        self.assertTrue(any('--previous' in c for c in kubectl.commands))
+
+    def test_failed_update_restores_the_previous_version(self):
+        kubectl = Kubectl(rollouts=[False, True], pods=[[pod('app-1', ready=False)]])
+        outcome, api = self.run_deploy(kubectl, deployment(previous=True))
+        self.assertEqual((outcome, api.final['state']), ('rolled_back', 'rolled_back'))
+        restored = kind(kubectl.applied[1], 'Deployment')
+        self.assertEqual(restored['spec']['template']['spec']['containers'][0]['image'], OLD_IMAGE)
+        self.assertEqual((restored['spec']['replicas'], restored['spec']['template']['metadata']['labels']['release-lab/deployment']), (1, '3'),
+                         'the previous version is re-rendered exactly, including its own settings')
+        self.assertIn('previous version (deployment #3) was restored', api.final['failure_reason'])
+        self.assertEqual(api.final['diagnosis']['cause'], 'not_ready')
+
+    def test_failed_restore_is_reported_as_needing_attention(self):
+        outcome, api = self.run_deploy(Kubectl(rollouts=[False, False], pods=[[pod('app-1', ready=False)]]), deployment(previous=True))
+        self.assertEqual(outcome, 'failed')
+        self.assertIn('also failed', api.final['failure_reason'])
+
+    def test_restarting_after_rollout_is_not_accepted(self):
+        before, after = [pod('app-1', restarts=0)], [pod('app-1', restarts=1)]
+        kubectl = Kubectl(rollouts=[True, True], pods=[before, after, after])
+        outcome, api = self.run_deploy(kubectl, deployment(previous=True))
+        self.assertEqual(outcome, 'rolled_back')
+        self.assertIn('did not stay healthy', api.final['failure_reason'])
+
+    def test_lost_lease_stops_quietly(self):
+        api = FakeApi(lose_lease=True)
+        self.assertEqual(DeployWorker({}, client=api, runner=Kubectl(), sleep=lambda s: None).process(deployment()), 'lease_lost')
+
+
+INGRESS = {'class_name': 'traefik', 'base_domain': 'apps.localtest.me', 'controller_namespace': 'kube-system',
+           'controller_labels': {'app.kubernetes.io/name': 'traefik'}, 'public_port': 8081, 'probe_origin': 'http://127.0.0.1:8081'}
+CHECKED = {**SETTINGS, 'check_path': '/', 'max_error_percent': 5, 'max_p95_ms': 1000}
+
+
+class IngressAndCheckTests(unittest.TestCase):
+    def test_ingress_routes_the_public_host_and_only_the_controller_may_connect(self):
+        items = {x['kind']: x for x in render(deployment(), INGRESS)}
+        rule = items['Ingress']['spec']['rules'][0]
+        self.assertEqual((items['Ingress']['spec']['ingressClassName'], rule['host']), ('traefik', 'shop-api.apps.localtest.me'))
+        self.assertEqual(rule['http']['paths'][0]['backend']['service'], {'name': 'app', 'port': {'name': 'http'}})
+        controller = items['NetworkPolicy']['spec']['ingress'][0]['from'][-1]
+        self.assertEqual(controller, {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'kube-system'}},
+                                      'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'traefik'}}})
+        self.assertNotIn('Ingress', {x['kind'] for x in render(deployment())}, 'no public address without ingress settings')
+
+    def test_evaluation_counts_server_errors_and_latency(self):
+        ok = evaluate([(200, 0.05)] * 39 + [(404, 0.01)], CHECKED)
+        self.assertTrue(ok['passed'], ok['summary'])
+        self.assertEqual((ok['errors'], ok['statuses']), (0, {'200': 39, '404': 1}), '4xx is the app answering, not an error')
+        errors = evaluate([(200, 0.05)] * 36 + [(500, 0.05)] * 3 + [(None, 5.0)], CHECKED)
+        self.assertFalse(errors['passed'])
+        self.assertEqual(errors['error_percent'], 10.0)
+        self.assertIn('10.0% of 40 requests to / failed (limit 5%)', errors['summary'])
+        slow = evaluate([(200, 0.1)] * 30 + [(200, 1.8)] * 10, CHECKED)
+        self.assertFalse(slow['passed'])
+        self.assertEqual(slow['p95_ms'], 1800)
+        self.assertIn('limit 1000 ms', slow['summary'])
+        self.assertFalse(evaluate([(None, 5.0)] * 5, CHECKED)['passed'], 'no responses at all must fail')
+
+
+class FakeHttp:
+    """Answers through the 'ingress': first `warmup` calls return 404 (route not ready), then status_for(path)."""
+    def __init__(self, status_for=lambda path: 200, warmup=0):
+        self.status_for, self.warmup, self.calls = status_for, warmup, []
+    def get(self, url, headers):
+        self.calls.append((url, headers['Host']))
+        if self.warmup:
+            self.warmup -= 1
+            return type('R', (), {'status_code': 404})()
+        return type('R', (), {'status_code': self.status_for(url.split('8081', 1)[1])})()
+
+
+class ReleaseCheckWorkerTests(unittest.TestCase):
+    def run_deploy(self, http, kubectl=None, previous=False):
+        api = FakeApi()
+        worker = DeployWorker({'stability_seconds': 0, 'ingress': INGRESS, 'check_requests': 20, 'route_wait_seconds': 30},
+                              client=api, runner=kubectl or Kubectl(), sleep=lambda s: None, http=http)
+        item = deployment(previous=previous, **{k: CHECKED[k] for k in ('check_path', 'max_error_percent', 'max_p95_ms')})
+        if previous:
+            item['previous']['settings'].update(check_path='/', max_error_percent=5, max_p95_ms=1000)
+        return worker.process(item), api
+
+    def test_passing_check_goes_live_with_public_url(self):
+        http = FakeHttp(warmup=2)
+        outcome, api = self.run_deploy(http)
+        self.assertEqual(outcome, 'live')
+        self.assertEqual(api.final['url'], 'http://shop-api.apps.localtest.me:8081')
+        self.assertEqual((api.final['checks']['requests'], api.final['checks']['passed']), (20, True))
+        self.assertTrue(all(host == 'shop-api.apps.localtest.me' and url.startswith('http://127.0.0.1:8081') for url, host in http.calls))
+        self.assertEqual(http.calls[2][0], 'http://127.0.0.1:8081/ready', 'waits on the readiness path before measuring')
+
+    def test_error_responses_roll_back_to_the_previous_version(self):
+        kubectl = Kubectl(rollouts=[True, True])
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 200 if path == '/ready' else 500), kubectl, previous=True)
+        self.assertEqual(outcome, 'rolled_back')
+        self.assertEqual((api.final['diagnosis']['cause'], api.final['checks']['error_percent']), ('release_check', 100.0))
+        self.assertIn('failed its release check', api.final['failure_reason'])
+        restored = kind(kubectl.applied[1], 'Ingress')
+        self.assertEqual(restored['spec']['rules'][0]['host'], 'shop-api.apps.localtest.me', 'restore keeps the public address')
+
+    def test_route_that_never_answers_fails_clearly(self):
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 503))
+        self.assertEqual((outcome, api.final['diagnosis']['cause']), ('failed', 'route'))
+        self.assertIn('did not start answering /ready', api.final['failure_reason'])
+
+    def test_probe_origin_must_be_local(self):
+        with self.assertRaises(ValueError):
+            DeployWorker({'ingress': {**INGRESS, 'probe_origin': 'http://203.0.113.5'}}, client=FakeApi(), runner=Kubectl())
+
+
+if __name__ == '__main__':
+    unittest.main()
