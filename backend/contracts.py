@@ -1,3 +1,4 @@
+import json
 import re
 from urllib.parse import urlsplit
 from datetime import datetime
@@ -251,3 +252,38 @@ class ProjectUpdate(ProjectFields):
 
 class ProjectArchive(Contract):
     expected_version: int = Field(ge=1)
+
+
+# Project builds: the builder service reports progress through these envelopes only.
+BuildStage = Literal['queued', 'fetching', 'building', 'scanning', 'finished']
+
+
+class BuildLogLine(Contract):
+    stage: BuildStage
+    stream: Literal['system', 'output', 'warning', 'error']
+    line: str = Field(max_length=2000)
+
+    @field_validator('line')
+    @classmethod
+    def printable(cls, value):
+        return value.replace('\x00', '')
+
+
+class BuildEvent(Contract):
+    lease_id: str = Field(min_length=36, max_length=36)
+    state: Literal['building', 'scanning', 'succeeded', 'failed', 'cancelled'] | None = None
+    logs: list[BuildLogLine] = Field(default_factory=list, max_length=200)
+    source_commit: Sha | None = None
+    image: str | None = Field(default=None, max_length=512, pattern=r'^[A-Za-z0-9./:_@-]+$')
+    image_digest: str | None = Field(default=None, pattern=r'^sha256:[a-f0-9]{64}$')
+    scan: dict | None = None
+    failure_stage: Literal['fetching', 'building', 'scanning'] | None = None
+    failure_reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def consistent(self):
+        if (self.state == 'failed') != (self.failure_reason is not None) or (self.state == 'failed') != (self.failure_stage is not None):
+            raise ValueError('failure_stage and failure_reason are required exactly when the build failed')
+        if self.scan is not None and len(json.dumps(self.scan)) > 20000:
+            raise ValueError('Scan summary is too large')
+        return self

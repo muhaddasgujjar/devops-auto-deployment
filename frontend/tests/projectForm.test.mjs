@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildSteps, duration } from '../src/presentation.mjs';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
@@ -52,4 +53,15 @@ test('server field errors map onto the form', () => {
   assert.deepEqual(serverErrors([{ field: 'port', message: 'too low' }, { field: 'env', message: 'secret' }, { field: 'body', message: 'x' }]),
     { port: 'too low', env: 'secret', form: 'x' });
   assert.deepEqual(serverErrors('not a list'), {});
+});
+
+test('build progress shows where a build stopped', () => {
+  const steps = build => buildSteps(build).map(s => s.status).join(',');
+  assert.equal(steps({ state: 'building', started_at: 'x' }), 'done,done,current,pending,pending');
+  assert.equal(steps({ state: 'failed', failure_stage: 'fetching', started_at: 'x' }), 'done,failed,pending,pending,pending');
+  assert.equal(steps({ state: 'failed', failure_stage: 'scanning', started_at: 'x' }), 'done,done,done,failed,pending');
+  assert.equal(steps({ state: 'succeeded', scan: null }), 'done,done,done,skipped,done');
+  assert.equal(steps({ state: 'succeeded', scan: { high: 0 } }), 'done,done,done,done,done');
+  assert.equal(duration(null, null), '—');
+  assert.equal(duration('2026-01-01T00:00:00Z', '2026-01-01T00:01:05Z'), '1m 5s');
 });

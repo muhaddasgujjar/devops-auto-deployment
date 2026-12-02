@@ -1,0 +1,230 @@
+"""Build worker behaviour with a real local Git repository and stand-ins for Docker, Trivy and the API."""
+import json
+import shutil
+import socket
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from backend.build_worker import BuildFailure, BuildWorker, Runner, check_repository_host, clean
+
+DIGEST = 'sha256:' + 'c' * 64
+
+
+def public_dns(host, port, proto=None):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('140.82.112.3', port))]
+
+
+class FakeResponse:
+    def __init__(self, status, body): self.status_code, self.body = status, body
+    def json(self): return self.body
+    def raise_for_status(self):
+        if self.status_code >= 400: raise AssertionError(f'unexpected HTTP {self.status_code}')
+
+
+class FakeApi:
+    """Records builder reports; can simulate a cancellation request or a lost lease."""
+    def __init__(self, cancel_after=None, lose_lease=False):
+        self.events, self.cancel_after, self.lose_lease = [], cancel_after, lose_lease
+    def post(self, path, json=None):
+        if path == '/builder/claim': return FakeResponse(200, None)
+        if self.lose_lease: return FakeResponse(409, {'detail': 'lease lost'})
+        self.events.append(json)
+        cancel = self.cancel_after is not None and len(self.events) > self.cancel_after
+        return FakeResponse(200, {'state': json.get('state') or 'x', 'cancel_requested': cancel})
+    @property
+    def states(self): return [(e['state']) for e in self.events if e.get('state')]
+    @property
+    def final(self): return [e for e in self.events if e.get('state')][-1]
+    @property
+    def lines(self): return [l['line'] for e in self.events for l in e['logs']]
+
+
+class ToolRunner(Runner):
+    """Real subprocesses for Git; scripted output for docker and trivy."""
+    def __init__(self, build_exit=0, vulnerabilities=(), slow=False):
+        self.build_exit, self.vulnerabilities, self.slow, self.commands = build_exit, list(vulnerabilities), slow, []
+    def run(self, args, *, on_line, timeout, cwd=None, env=None, should_stop=lambda: False, tick=lambda: None):
+        self.commands.append(args)
+        if args[0] == 'git':
+            return super().run(args, on_line=on_line, timeout=timeout, cwd=cwd, env=env, should_stop=should_stop, tick=tick)
+        if args[0] == 'docker' and args[1] == 'build':
+            for step in ('#1 [internal] load build definition from Dockerfile', '#5 [2/3] RUN pip install -r requirements.txt'):
+                on_line(step); tick()
+                if should_stop(): from backend.build_worker import Cancelled; raise Cancelled()
+            return self.build_exit
+        if args[:3] == ['docker', 'image', 'inspect']:
+            on_line(DIGEST); return 0
+        if args[0] == 'trivy':
+            Path(args[args.index('--output') + 1]).write_text(json.dumps({'Results': [{'Vulnerabilities': self.vulnerabilities}]}))
+            return 0
+        raise AssertionError(f'unexpected command {args}')
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='build-worker-test-')
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def repo(self, files, branch='main'):
+        path = self.root / 'origin'
+        path.mkdir()
+        for name, content in files.items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(content)
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=' + branch, '-c', 'commit.gpgsign=false']
+        subprocess.run(git + ['init', '-q', str(path)], check=True)
+        subprocess.run(git + ['-C', str(path), 'add', '.'], check=True)
+        subprocess.run(git + ['-C', str(path), 'commit', '-qm', 'init'], check=True)
+        return path.resolve().as_uri(), subprocess.run(['git', '-C', str(path), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+
+    def worker(self, api, runner=None, scan='required', which=lambda name: '/usr/bin/' + name):
+        return BuildWorker({'work_dir': str(self.root), 'scan': scan}, client=api, runner=runner or ToolRunner(),
+                           resolve=public_dns, allow_file_urls=True, which=which)
+
+    def build(self, url, branch='main', port=8080):
+        return {'id': 'build-1', 'lease_id': 'l' * 36, 'project': 'shop-api', 'number': 7, 'repository_url': url,
+                'branch': branch, 'runtime': {'port': port, 'health_path': '/healthz'}}
+
+    APP = {'Dockerfile': 'FROM python:3.12-slim\nCOPY . /app\nEXPOSE 8080\nCMD ["python","/app/app.py"]\n', 'app.py': 'print(1)\n'}
+
+    def test_successful_build_reports_each_stage_in_order(self):
+        url, commit = self.repo(self.APP)
+        api, runner = FakeApi(), ToolRunner()
+        self.assertEqual(self.worker(api, runner).process(self.build(url)), 'succeeded')
+        self.assertEqual(api.states, ['building', 'scanning', 'succeeded'])
+        self.assertEqual(api.events[[e.get('state') for e in api.events].index('building')]['source_commit'], commit)
+        self.assertEqual(api.final['image'], f'release-lab/shop-api:{commit[:12]}-b7')
+        self.assertEqual((api.final['image_digest'], api.final['scan']['high']), (DIGEST, 0))
+        self.assertTrue(any('exposes the configured port 8080' in l for l in api.lines))
+        build_cmd = next(c for c in runner.commands if c[:2] == ['docker', 'build'])
+        self.assertFalse((Path(build_cmd[-1]) / '.git').exists() if Path(build_cmd[-1]).exists() else False)
+        self.assertEqual(list(self.root.glob('release-build-*')), [], 'work directory is removed')
+
+    def test_git_metadata_is_not_in_build_context(self):
+        url, _ = self.repo(self.APP)
+        seen = {}
+        class Inspecting(ToolRunner):
+            def run(inner, args, **kw):
+                if args[:2] == ['docker', 'build']: seen['git'] = (Path(args[-1]) / '.git').exists(); seen['app'] = (Path(args[-1]) / 'app.py').exists()
+                return super().run(args, **kw)
+        self.worker(FakeApi(), Inspecting()).process(self.build(url))
+        self.assertEqual(seen, {'git': False, 'app': True})
+
+    def test_host_paths_never_reach_the_log(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        self.worker(api).process(self.build(url))
+        joined = '\n'.join(api.lines)
+        self.assertNotIn(str(self.root), joined)
+        self.assertNotIn(str(self.root).replace('\\', '/'), joined)
+        self.assertIn('<workspace>', joined)
+
+    def test_missing_dockerfile_fails_with_actionable_reason(self):
+        url, _ = self.repo({'app.py': 'print(1)\n'})
+        api = FakeApi()
+        self.assertEqual(self.worker(api).process(self.build(url)), 'failed')
+        self.assertEqual((api.final['failure_stage'], api.states), ('building', ['building', 'failed']))
+        self.assertIn('No Dockerfile', api.final['failure_reason'])
+
+    def test_unknown_branch_fails_while_fetching(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        self.worker(api).process(self.build(url, branch='release/9'))
+        self.assertEqual((api.states, api.final['failure_stage']), (['failed'], 'fetching'))
+        self.assertIn("Branch 'release/9' was not found", api.final['failure_reason'])
+
+    def test_docker_missing_is_reported_honestly(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        self.worker(api, which=lambda name: None).process(self.build(url))
+        self.assertIn('Docker is not available', api.final['failure_reason'])
+
+    def test_failed_docker_build_points_to_the_log(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        self.worker(api, ToolRunner(build_exit=1)).process(self.build(url))
+        self.assertEqual(api.final['failure_stage'], 'building')
+        self.assertIn('RUN pip install', ' '.join(api.lines))
+
+    def test_vulnerabilities_block_the_build_and_are_recorded(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        vulns = [{'VulnerabilityID': 'CVE-1', 'PkgName': 'openssl', 'Severity': 'CRITICAL', 'FixedVersion': '3.0.9'},
+                 {'VulnerabilityID': 'CVE-2', 'PkgName': 'zlib', 'Severity': 'HIGH'}]
+        self.worker(api, ToolRunner(vulnerabilities=vulns)).process(self.build(url))
+        self.assertEqual((api.final['state'], api.final['failure_stage']), ('failed', 'scanning'))
+        self.assertEqual((api.final['scan']['critical'], api.final['scan']['high']), (1, 1))
+        self.assertTrue(any('CRITICAL CVE-1 in openssl (fixed in 3.0.9)' in l for l in api.lines))
+
+    def test_scan_policy(self):
+        url, _ = self.repo(self.APP)
+        required = FakeApi()
+        self.worker(required, which=lambda n: None if n == 'trivy' else '/usr/bin/' + n).process(self.build(url))
+        self.assertIn('Trivy is not installed', required.final['failure_reason'])
+        off = FakeApi()
+        self.worker(off, scan='off').process(self.build(url))
+        self.assertEqual(off.states, ['building', 'succeeded'])
+
+    def test_port_mismatch_and_missing_expose_are_warned(self):
+        url, _ = self.repo({'Dockerfile': 'FROM nginx\nEXPOSE 80\n'})
+        api = FakeApi()
+        self.worker(api).process(self.build(url, port=3000))
+        self.assertTrue(any('exposes 80, but the project is configured for port 3000' in l for l in api.lines))
+
+    def test_cancellation_stops_the_running_step(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi(cancel_after=1)
+        self.assertEqual(self.worker(api).process(self.build(url)), 'cancelled')
+        self.assertEqual(api.states[-1], 'cancelled')
+
+    def test_lost_lease_stops_without_further_reports(self):
+        url, _ = self.repo(self.APP)
+        self.assertEqual(self.worker(FakeApi(lose_lease=True)).process(self.build(url)), 'lease_lost')
+
+    def test_source_size_limit(self):
+        url, _ = self.repo({**self.APP, 'big.bin': 'x' * 2048})
+        api = FakeApi()
+        worker = self.worker(api); worker.config['max_source_mb'] = 0.001
+        worker.process(self.build(url))
+        self.assertIn('larger than the limit', api.final['failure_reason'])
+
+    def test_repository_host_must_be_public_https(self):
+        def resolver(address):
+            return lambda host, port, proto=None: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))]
+        for address in ('127.0.0.1', '10.0.0.5', '192.168.1.10', '169.254.169.254', '::1'):
+            with self.subTest(address=address), self.assertRaises(BuildFailure):
+                check_repository_host('https://git.example.com/a/b.git', resolver(address))
+        for url in ('http://github.com/a/b', 'https://u:p@github.com/a/b', 'file:///etc'):
+            with self.subTest(url=url), self.assertRaises(BuildFailure):
+                check_repository_host(url, public_dns)
+        self.assertEqual(check_repository_host('https://github.com/a/b.git', public_dns), ['140.82.112.3'])
+        def unknown(*_a, **_k): raise socket.gaierror()
+        with self.assertRaises(BuildFailure): check_repository_host('https://nope.invalid/a', unknown)
+
+    def test_file_urls_are_refused_unless_explicitly_allowed(self):
+        url, _ = self.repo(self.APP)
+        api = FakeApi()
+        BuildWorker({'work_dir': str(self.root)}, client=api, runner=ToolRunner(), resolve=public_dns).process(self.build(url))
+        self.assertEqual(api.final['failure_stage'], 'fetching')
+
+    def test_log_lines_are_cleaned(self):
+        self.assertEqual(clean('\x1b[32mgreen\x1b[0m\n'), 'green')
+        self.assertEqual(clean('10%\r50%\r100%'), '100%')
+        self.assertEqual(len(clean('x' * 5000)), 2000)
+
+
+@unittest.skipUnless(shutil.which('git'), 'git is required')
+class RunnerTests(unittest.TestCase):
+    def test_timeout_kills_the_process(self):
+        import sys
+        with self.assertRaises(TimeoutError):
+            Runner().run([sys.executable, '-c', 'import time; time.sleep(30)'], on_line=lambda l: None, timeout=1)
+
+
+if __name__ == '__main__':
+    unittest.main()

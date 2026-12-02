@@ -1,0 +1,371 @@
+"""Build worker: fetch a project's Git source safely, build a container image, scan it, report progress.
+
+Runs as the least-privilege `builder` API role. It executes untrusted Dockerfiles through the
+container runtime, so production deployments must run it on a dedicated, isolated build host.
+"""
+import ipaddress
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+DEFAULTS = {'work_dir': None, 'registry': None, 'push': False, 'scan': 'required', 'docker': 'docker', 'trivy': 'trivy',
+            'ls_remote_timeout': 30, 'clone_timeout': 180, 'build_timeout': 900, 'scan_timeout': 600,
+            'max_source_mb': 200, 'max_source_files': 20000, 'idle_seconds': 3}
+ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
+GIT_OPTIONS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'credential.helper=',
+               '-c', 'core.symlinks=false', '-c', 'init.templateDir=', '-c', 'submodule.recurse=false',
+               '-c', 'core.fsmonitor=false', '-c', 'http.followRedirects=initial']
+
+
+class BuildFailure(Exception):
+    """A user-facing failure: stage plus a reason the project owner can act on."""
+    def __init__(self, stage, reason, **extra):
+        super().__init__(reason)
+        self.stage, self.reason, self.extra = stage, reason, extra
+
+
+class Cancelled(Exception):
+    pass
+
+
+class LeaseLost(Exception):
+    pass
+
+
+def clean(line):
+    line = ANSI.sub('', line.rstrip('\n')).split('\r')[-1]
+    return ''.join(c for c in line if c == '\t' or ord(c) >= 32)[:2000]
+
+
+def git_env(home):
+    """Isolated Git environment: no user/system config, no credential helpers, never prompt."""
+    keep = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'COMSPEC', 'PATHEXT')}
+    return {**keep, 'HOME': str(home), 'USERPROFILE': str(home), 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1',
+            'GIT_CONFIG_GLOBAL': os.devnull, 'GCM_INTERACTIVE': 'never', 'GIT_ASKPASS': '', 'SSH_ASKPASS': '', 'GIT_LFS_SKIP_SMUDGE': '1'}
+
+
+def check_repository_host(url, resolve=socket.getaddrinfo):
+    """Refuse repositories that resolve to loopback, private, link-local or otherwise non-public addresses."""
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or not parts.hostname or parts.username or parts.password:
+        raise BuildFailure('fetching', 'Only plain https:// repository URLs without credentials can be built.')
+    try:
+        addresses = {info[4][0] for info in resolve(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)}
+    except (socket.gaierror, UnicodeError):
+        raise BuildFailure('fetching', f'The repository host {parts.hostname} could not be found. Check the repository URL.')
+    for address in addresses:
+        if not ipaddress.ip_address(address.split('%')[0]).is_global:
+            raise BuildFailure('fetching', f'The repository host {parts.hostname} resolves to a private or reserved network address, which is not allowed.')
+    return sorted(addresses)
+
+
+def remove_tree(path):
+    def writable(function, target, _):
+        os.chmod(target, stat.S_IWRITE)
+        function(target)
+    if Path(path).exists():
+        shutil.rmtree(path, onerror=writable)
+
+
+class Runner:
+    """Runs a command, streaming merged stdout/stderr lines, with a deadline and a stop check."""
+    def run(self, args, *, on_line, timeout, cwd=None, env=None, should_stop=lambda: False, tick=lambda: None):
+        try:
+            process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1)
+        except FileNotFoundError:
+            return 127
+        lines = queue.Queue()
+        reader = threading.Thread(target=lambda: [lines.put(x) for x in process.stdout] and None, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                try:
+                    on_line(clean(lines.get(timeout=0.5)))
+                except queue.Empty:
+                    if process.poll() is not None and not reader.is_alive():
+                        break
+                tick()
+                if should_stop():
+                    process.kill(); raise Cancelled()
+                if time.monotonic() > deadline:
+                    process.kill(); raise TimeoutError()
+            while not lines.empty():
+                on_line(clean(lines.get_nowait()))
+            return process.wait()
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.stdout.close()
+
+
+class Reporter:
+    """Buffers log lines and reports state to the API. Every report renews the build lease."""
+    def __init__(self, client, build):
+        self.client, self.id, self.lease = client, build['id'], build['lease_id']
+        self.buffer, self.last, self.cancel_requested, self.stage = [], time.monotonic(), False, 'fetching'
+        self.hidden = []   # host paths that must never appear in user-visible logs
+
+    def log(self, stream, line, stage=None):
+        line = clean(line)
+        for path in self.hidden:
+            line = line.replace(path, '<workspace>').replace(path.replace('\\', '/'), '<workspace>')
+        self.buffer.append({'stage': stage or self.stage, 'stream': stream, 'line': line or ' '})
+        if len(self.buffer) >= 50:
+            self.flush()
+
+    def tick(self):
+        if self.buffer and time.monotonic() - self.last > 1 or time.monotonic() - self.last > 10:
+            self.flush()
+
+    def flush(self, **fields):
+        while True:
+            batch, self.buffer = self.buffer[:200], self.buffer[200:]
+            response = self.client.post(f'/builder/builds/{self.id}/events', json={'lease_id': self.lease, 'logs': batch, **fields})
+            if response.status_code == 409:
+                raise LeaseLost()
+            response.raise_for_status()
+            self.cancel_requested = response.json().get('cancel_requested', False)
+            self.last = time.monotonic()
+            fields = {}
+            if not self.buffer:
+                return
+
+    def state(self, state, **fields):
+        self.flush(state=state, **fields)
+        if state in ('building', 'scanning'):
+            self.stage = state
+
+
+class BuildWorker:
+    def __init__(self, config, *, client=None, runner=None, resolve=socket.getaddrinfo, allow_file_urls=False, which=shutil.which):
+        self.config = {**DEFAULTS, **{k: v for k, v in config.items() if k not in ('api_url', 'api_key')}}
+        if client is None:
+            api_url = config['api_url']
+            parsed = urlsplit(api_url)
+            if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost') or parsed.path not in ('', '/'):
+                raise ValueError('The builder only sends its key to a local API origin such as http://127.0.0.1:8090')
+            client = httpx.Client(base_url=api_url.rstrip('/'), headers={'X-API-Key': config['api_key']}, timeout=15,
+                                  trust_env=False, follow_redirects=False)
+        self.client, self.runner, self.resolve, self.allow_file_urls, self.which = client, runner or Runner(), resolve, allow_file_urls, which
+
+    # ------------------------------------------------------------------ stages
+    def run(self, report, args, *, timeout, stage_stream='output', cwd=None, env=None, capture=None):
+        def on_line(line):
+            if capture is not None:
+                capture.append(line)
+            report.log(stage_stream, line)
+        return self.runner.run(args, on_line=on_line, timeout=timeout, cwd=cwd, env=env,
+                               should_stop=lambda: report.cancel_requested, tick=report.tick)
+
+    def fetch(self, build, workdir, report):
+        url, branch = build['repository_url'], build['branch']
+        if not (self.allow_file_urls and url.startswith('file://')):
+            addresses = check_repository_host(url, self.resolve)
+            report.log('system', f'Repository host {urlsplit(url).hostname} resolves to public address(es) {", ".join(addresses[:3])}.')
+        home = workdir / 'home'; home.mkdir()
+        env, options = git_env(home), GIT_OPTIONS + (['-c', 'protocol.file.allow=always'] if self.allow_file_urls else [])
+        report.log('system', f'Resolving branch {branch} ...')
+        output = []
+        try:
+            code = self.run(report, ['git', *options, 'ls-remote', '--heads', url, 'refs/heads/' + branch],
+                            timeout=self.config['ls_remote_timeout'], env=env, capture=output)
+        except TimeoutError:
+            raise BuildFailure('fetching', 'The repository did not respond in time. Check the URL and try again.')
+        if code == 127:
+            raise BuildFailure('fetching', 'Git is not installed on the build host.')
+        if code != 0:
+            raise BuildFailure('fetching', 'The repository could not be read. Check that the URL is correct and the repository is public.')
+        match = next((m for m in (re.fullmatch(r'([0-9a-f]{40})\s+refs/heads/(.+)', x) for x in output) if m and m[2] == branch), None)
+        if not match:
+            raise BuildFailure('fetching', f"Branch '{branch}' was not found in the repository.")
+        commit, source = match[1], workdir / 'source'
+        report.log('system', f'{branch} is at {commit[:12]}. Cloning (shallow, no submodules) ...')
+        try:
+            code = self.run(report, ['git', *options, 'clone', '--depth', '1', '--branch', branch, '--single-branch', '--no-tags',
+                                     '--no-recurse-submodules', url, str(source)], timeout=self.config['clone_timeout'], env=env)
+        except TimeoutError:
+            raise BuildFailure('fetching', f"Cloning took longer than {self.config['clone_timeout']} seconds; the repository may be too large.")
+        if code != 0:
+            raise BuildFailure('fetching', 'Cloning the repository failed. See the log for the Git error.')
+        head = []
+        self.runner.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], on_line=head.append, timeout=30, env=env)
+        if head and re.fullmatch(r'[0-9a-f]{40}', head[0]) and head[0] != commit:
+            report.log('warning', f'The branch moved while fetching; building the newer commit {head[0][:12]}.')
+            commit = head[0]
+        remove_tree(source / '.git')    # never ship repository metadata into the build context
+        total, count = 0, 0
+        for path in source.rglob('*'):
+            if path.is_file():
+                count += 1; total += path.stat().st_size
+                if count > self.config['max_source_files'] or total > self.config['max_source_mb'] * 1024 * 1024:
+                    raise BuildFailure('fetching', f"The source is larger than the limit ({self.config['max_source_mb']} MB or {self.config['max_source_files']} files).")
+        report.log('system', f'Fetched {count} files ({total / 1048576:.1f} MB) at commit {commit[:12]}.')
+        return source, commit
+
+    def check_dockerfile(self, source, port, report):
+        dockerfile = source / 'Dockerfile'
+        if not dockerfile.exists():
+            raise BuildFailure('building', 'No Dockerfile was found at the repository root. Add a Dockerfile that builds and starts your app, then build again.')
+        if dockerfile.is_symlink() or not dockerfile.is_file() or dockerfile.stat().st_size > 1024 * 1024:
+            raise BuildFailure('building', 'The Dockerfile at the repository root is not a regular file under 1 MB.')
+        exposed = {int(p) for line in re.findall(r'(?im)^\s*EXPOSE\s+(.+)$', dockerfile.read_text(encoding='utf-8', errors='replace'))
+                   for p in re.findall(r'\b(\d{2,5})(?:/tcp)?\b', line)}
+        if not exposed:
+            report.log('warning', f'The Dockerfile has no EXPOSE instruction. Make sure the app listens on port {port}.')
+        elif port not in exposed:
+            report.log('warning', f'The Dockerfile exposes {", ".join(map(str, sorted(exposed)))}, but the project is configured for port {port}. Deployment will expect port {port}.')
+        else:
+            report.log('system', f'The Dockerfile exposes the configured port {port}.')
+
+    def build_image(self, build, source, commit, report):
+        docker = self.config['docker']
+        if not self.which(docker):
+            raise BuildFailure('building', 'Docker is not available on the build host, so the image could not be built. Install Docker and start the builder again.')
+        repository = f"{self.config['registry'].rstrip('/')}/{build['project']}" if self.config['registry'] else f"release-lab/{build['project']}"
+        tag = f"{repository}:{commit[:12]}-b{build['number']}"
+        env = {**os.environ, 'DOCKER_BUILDKIT': '1', 'BUILDKIT_PROGRESS': 'plain'}
+        report.log('system', f'Building image {tag} ...')
+        try:
+            code = self.run(report, [docker, 'build', '--pull', '--label', f"release-lab.project={build['project']}",
+                                     '--label', f"release-lab.build={build['number']}", '--label', f'org.opencontainers.image.revision={commit}',
+                                     '-t', tag, str(source)], timeout=self.config['build_timeout'], env=env)
+        except TimeoutError:
+            raise BuildFailure('building', f"The image build took longer than {self.config['build_timeout'] // 60} minutes and was stopped.")
+        if code != 0:
+            raise BuildFailure('building', 'docker build failed. The log above shows the failing Dockerfile step.')
+        identity = []
+        self.runner.run([docker, 'image', 'inspect', '--format', '{{.Id}}', tag], on_line=identity.append, timeout=60)
+        if not identity or not re.fullmatch(r'sha256:[0-9a-f]{64}', identity[0]):
+            raise BuildFailure('building', 'The built image could not be inspected.')
+        image, digest = tag, identity[0]
+        if self.config['registry'] and self.config['push']:
+            report.log('system', f'Pushing {tag} ...')
+            if self.run(report, [docker, 'push', tag], timeout=self.config['build_timeout']) != 0:
+                raise BuildFailure('building', 'Pushing the image to the registry failed. See the log.')
+            digests = []
+            self.runner.run([docker, 'image', 'inspect', '--format', '{{json .RepoDigests}}', tag], on_line=digests.append, timeout=60)
+            pinned = next((d for d in json.loads(digests[0] or '[]') if d.startswith(repository + '@sha256:')), None) if digests else None
+            if not pinned:
+                raise BuildFailure('building', 'The registry did not return an immutable digest for the pushed image.')
+            image, digest = pinned, pinned.split('@', 1)[1]
+        report.log('system', f'Image ready: {image}')
+        return image, digest
+
+    def scan(self, image, workdir, report):
+        mode, trivy = self.config['scan'], self.config['trivy']
+        if mode == 'off':
+            report.log('warning', 'Vulnerability scanning is turned off for this builder.')
+            return None
+        if not self.which(trivy):
+            if mode == 'required':
+                raise BuildFailure('scanning', 'Trivy is not installed on the build host, and vulnerability scanning is required.')
+            report.log('warning', 'Trivy is not installed; the image was not scanned.')
+            return None
+        output = workdir / 'scan.json'
+        report.log('system', 'Scanning the image for HIGH and CRITICAL vulnerabilities ...')
+        try:
+            code = self.run(report, [trivy, 'image', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json',
+                                     '--output', str(output), '--quiet', image], timeout=self.config['scan_timeout'])
+        except TimeoutError:
+            raise BuildFailure('scanning', 'The vulnerability scan did not finish in time.')
+        if code != 0 or not output.exists():
+            raise BuildFailure('scanning', 'The vulnerability scan could not complete. See the log.')
+        findings = [{'id': v.get('VulnerabilityID'), 'package': v.get('PkgName'), 'severity': v.get('Severity'), 'fixed': v.get('FixedVersion')}
+                    for result in (json.loads(output.read_text(encoding='utf-8')).get('Results') or [])
+                    for v in (result.get('Vulnerabilities') or [])]
+        summary = {'tool': 'trivy', 'critical': sum(f['severity'] == 'CRITICAL' for f in findings),
+                   'high': sum(f['severity'] == 'HIGH' for f in findings), 'findings': findings[:20]}
+        for item in findings[:20]:
+            report.log('warning', f"{item['severity']} {item['id']} in {item['package']}" + (f" (fixed in {item['fixed']})" if item['fixed'] else ' (no fix yet)'))
+        if findings:
+            raise BuildFailure('scanning', f"{len(findings)} high or critical vulnerabilities found ({summary['critical']} critical, {summary['high']} high). "
+                                           'Update the affected packages or base image and build again.', scan=summary)
+        report.log('system', 'No HIGH or CRITICAL vulnerabilities found.')
+        return summary
+
+    # ------------------------------------------------------------------ job
+    def process(self, build):
+        report = Reporter(self.client, build)
+        workdir = Path(tempfile.mkdtemp(prefix='release-build-', dir=self.config['work_dir']))
+        report.hidden = sorted({str(workdir), str(workdir.resolve())}, key=len, reverse=True)
+        try:
+            try:
+                def checkpoint():   # honour a cancellation that arrived between steps
+                    if report.cancel_requested:
+                        raise Cancelled()
+                source, commit = self.fetch(build, workdir, report)
+                report.state('building', source_commit=commit); checkpoint()
+                self.check_dockerfile(source, build['runtime']['port'], report)
+                image, digest = self.build_image(build, source, commit, report); report.flush(); checkpoint()
+                scan = None
+                if self.config['scan'] != 'off':
+                    report.state('scanning', image=image, image_digest=digest); checkpoint()
+                    scan = self.scan(image, workdir, report)
+                report.flush(); checkpoint()
+                report.log('system', f'Build #{build["number"]} succeeded: {image}', stage='finished')
+                report.state('succeeded', image=image, image_digest=digest, scan=scan)
+                return 'succeeded'
+            except BuildFailure as failure:
+                report.log('error', failure.reason, stage='finished')
+                report.state('failed', failure_stage=failure.stage, failure_reason=failure.reason, **failure.extra)
+                return 'failed'
+            except Cancelled:
+                report.log('system', 'Build stopped because it was cancelled.', stage='finished')
+                report.state('cancelled')
+                return 'cancelled'
+            except (LeaseLost, httpx.HTTPError):
+                raise
+            except Exception as error:   # never leave a build hanging without a reason
+                reason = f'Unexpected build worker error ({type(error).__name__}). The platform operator should check the builder log.'
+                report.log('error', reason, stage='finished')
+                report.state('failed', failure_stage=report.stage if report.stage != 'finished' else 'building', failure_reason=reason)
+                return 'failed'
+        except LeaseLost:
+            return 'lease_lost'
+        finally:
+            remove_tree(workdir)
+
+    def cycle(self):
+        response = self.client.post('/builder/claim')
+        response.raise_for_status()
+        build = response.json()
+        return self.process(build) if build else 'idle'
+
+
+def main():
+    config = json.loads(Path(os.environ['RELEASE_BUILDER_CONFIG_FILE']).read_text())
+    worker, stop = BuildWorker(config), threading.Event()
+    for kind in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(kind, lambda *_: stop.set())
+    while not stop.is_set():
+        try:
+            outcome = worker.cycle()
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (401, 403):
+                raise RuntimeError('Builder key rejected; check the builder role configuration') from None
+            outcome = 'api_error'
+        except httpx.HTTPError:
+            outcome = 'api_unavailable'
+        print(json.dumps({'at': datetime.now(timezone.utc).isoformat(), 'outcome': outcome}), flush=True)
+        if outcome in ('idle', 'api_error', 'api_unavailable'):
+            stop.wait(DEFAULTS['idle_seconds'])
+
+
+if __name__ == '__main__':
+    main()

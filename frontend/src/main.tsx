@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
-import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, Session } from './types';
+import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD } from './presentation.mjs';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
 import './style.css';
 
@@ -297,6 +297,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
           ? <dl className="identity-list">{Object.entries(project.env).sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => <div key={name}><dt><code>{name}</code></dt><dd><code>{value || '(empty)'}</code></dd></div>)}</dl>
           : <Empty title="No variables">This project does not set any environment variables.</Empty>}</section>
     </div>}
+    {!editing && <BuildsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
     {session.role === 'admin' && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Admin only.</p></div></div>
       <div className="audit-list">{history.map(entry => <article key={entry.id} className="audit-entry"><time>{date(entry.created_at)}</time><div>
         <strong>{entry.action === 'project_created' ? 'Created' : entry.action === 'project_archived' ? 'Archived' : 'Updated'} · v{entry.version}</strong> <span className="subtle">{entry.actor}</span>
@@ -310,6 +311,111 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
   </>;
 }
 
+// ---------------------------------------------------------------- Project builds (source intake + container build)
+
+const isActiveBuild = (build: ProjectBuild) => (ACTIVE_BUILD as string[]).includes(build.state);
+
+function BuildsPanel({ session, project, onExpired, onToast }: { session: Session; project: Project; onExpired: (message: string) => void; onToast: (message: string) => void }) {
+  const [builds, setBuilds] = useState<ProjectBuild[] | null>(null); const [error, setError] = useState(''); const [starting, setStarting] = useState(false);
+  const load = useCallback(async () => {
+    try { setBuilds(await api<ProjectBuild[]>(`/projects/${encodeURIComponent(project.slug)}/builds?limit=20`)); setError(''); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message); }
+  }, [project.slug, onExpired]);
+  useEffect(() => { void load(); }, [load]);
+  const running = builds?.find(isActiveBuild);
+  useEffect(() => { if (!running) return; const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [running, load]);
+  async function start() {
+    setStarting(true); setError('');
+    try {
+      const build = await api<ProjectBuild>(`/projects/${encodeURIComponent(project.slug)}/builds`, { method: 'POST', headers: writeHeaders(session) });
+      onToast(`Build #${build.number} queued`); window.location.hash = `/projects/${project.slug}/builds/${build.number}`;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else { setError((failure as Error).message); void load(); }
+    } finally { setStarting(false); }
+  }
+  const noSource = !project.repository_url;
+  const canBuild = canWrite(session) && project.state === 'active' && !noSource && !running;
+  return <section className="section-panel">
+    <div className="section-heading"><div><h2>Builds</h2><p>Fetch the configured branch, build its Dockerfile into an image, and scan it.</p></div>
+      {canWrite(session) && project.state === 'active' && <button className="button primary" disabled={!canBuild || starting} onClick={() => void start()}
+        title={noSource ? 'Set a Git repository and branch first' : running ? `Build #${running.number} is still running` : 'Start a build'}><Icon name="build"/>{starting ? 'Starting…' : 'Build now'}</button>}</div>
+    {noSource && <div className="notice inset"><Icon name="info"/><div><strong>No source configured</strong><p>Edit settings and add a Git repository and branch to build this project.</p></div></div>}
+    {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
+    {!builds ? <div className="skeleton" aria-label="Loading builds"><span/></div> : !builds.length ? <Empty title="No builds yet">{noSource ? 'Add a source to start building.' : canWrite(session) ? 'Use Build now to fetch and build the configured branch.' : 'A developer can start the first build.'}</Empty> :
+    <div className="table-scroll"><table><thead><tr><th>Build</th><th>State</th><th>Commit</th><th>Image</th><th>Requested</th><th>Duration</th><th><span className="sr-only">Details</span></th></tr></thead>
+      <tbody>{builds.map(build => <tr key={build.id}>
+        <td><a className="release-link" href={`#/projects/${project.slug}/builds/${build.number}`}><strong>#{build.number}</strong><span>{build.branch}</span></a></td>
+        <td><Badge value={build.state}/>{build.cancel_requested && isActiveBuild(build) && <span className="subtle"> stopping…</span>}</td>
+        <td>{build.source_commit ? <code title={build.source_commit}>{short(build.source_commit, 10)}</code> : <span className="not-recorded">—</span>}</td>
+        <td>{build.image ? <code title={build.image}>{build.image.split('/').pop()}</code> : <span className="not-recorded">—</span>}</td>
+        <td><time title={date(build.requested_at)}>{relative(build.requested_at)}</time><span className="subtle"> · {build.requested_by.split(':').slice(0, 2).join(':')}</span></td>
+        <td>{duration(build.started_at, build.finished_at)}</td>
+        <td><a className="row-link" href={`#/projects/${project.slug}/builds/${build.number}`} aria-label={`View build ${build.number}`}><Icon name="chevron"/></a></td>
+      </tr>)}</tbody></table></div>}
+  </section>;
+}
+
+function BuildDetail({ session, slug, number, onExpired, onToast }: { session: Session; slug: string; number: number; onExpired: (message: string) => void; onToast: (message: string) => void }) {
+  const [build, setBuild] = useState<ProjectBuild | null>(null); const [lines, setLines] = useState<BuildLog['lines']>([]);
+  const [error, setError] = useState(''); const [follow, setFollow] = useState(true); const [cancelling, setCancelling] = useState(false);
+  const after = useRef(0); const logBox = useRef<HTMLDivElement>(null);
+  const base = `/projects/${encodeURIComponent(slug)}/builds/${number}`;
+  const poll = useCallback(async () => {
+    try {
+      const [current, log] = await Promise.all([api<ProjectBuild>(base), api<BuildLog>(`${base}/logs?after=${after.current}&limit=1000`)]);
+      if (log.lines.length) { after.current = log.lines[log.lines.length - 1].seq; setLines(previous => [...previous, ...log.lines]); }
+      setBuild(current); setError('');
+      return isActiveBuild(current) || log.lines.length === 1000;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message);
+      else setError(failure instanceof ApiError && failure.status === 404 ? 'This build does not exist.' : (failure as Error).message);
+      return false;
+    }
+  }, [base, onExpired]);
+  useEffect(() => {
+    let stopped = false; let timer: ReturnType<typeof setTimeout>;
+    const loop = async () => { const again = await poll(); if (!stopped && again) timer = setTimeout(loop, 2000); };
+    void loop(); return () => { stopped = true; clearTimeout(timer); };
+  }, [poll]);
+  useEffect(() => { if (follow && logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight; }, [lines, follow]);
+  async function cancel() {
+    setCancelling(true);
+    try { const updated = await api<ProjectBuild>(`${base}/cancel`, { method: 'POST', headers: writeHeaders(session) }); setBuild(updated); onToast(updated.state === 'cancelled' ? 'Build cancelled' : 'Cancellation requested'); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message); }
+    finally { setCancelling(false); }
+  }
+  const back = <a href={`#/projects/${slug}`} className="back-link"><Icon name="back"/>{slug}</a>;
+  if (error && !build) return <>{back}<section className="section-panel"><Empty title="Build unavailable">{error}</Empty></section></>;
+  if (!build) return <>{back}<div className="skeleton" aria-label="Loading build"><span/><span/></div></>;
+  const active = isActiveBuild(build);
+  return <>{back}
+    <div className="page-heading"><div><span className="eyebrow">BUILD · {slug}</span><h1>Build #{build.number} <Badge value={build.state}/></h1>
+      <p>{build.branch} · requested {date(build.requested_at)} by {build.requested_by.split(':').slice(0, 2).join(':')} · {duration(build.started_at, build.finished_at)}</p></div>
+      {canWrite(session) && active && <button className="button secondary" disabled={cancelling || build.cancel_requested} onClick={() => void cancel()}>{build.cancel_requested ? 'Stopping…' : cancelling ? 'Cancelling…' : 'Cancel build'}</button>}</div>
+    {error && <div className="form-error" role="alert"><Icon name="info"/><span>{error}</span></div>}
+    <ol className="build-steps" aria-label="Build progress">{buildSteps(build).map(({ step, status }) =>
+      <li key={step} className={`step ${status}`}><span className="step-dot" aria-hidden="true">{status === 'done' ? <Icon name="check"/> : status === 'failed' ? '!' : ''}</span>
+        <span>{step === 'succeeded' ? 'Image ready' : label(step)}</span><span className="sr-only"> — {status}</span></li>)}</ol>
+    {build.state === 'failed' && <div className="failure-card" role="alert"><Icon name="info"/><div><strong>Failed while {label(build.failure_stage || '').toLowerCase()}</strong><p>{build.failure_reason}</p></div></div>}
+    {build.state === 'cancelled' && <div className="notice"><Icon name="info"/><div><strong>Cancelled</strong><p>This build was stopped before it finished. Start a new build when ready.</p></div></div>}
+    {build.state === 'succeeded' && <div className="success-card"><Icon name="check"/><div><strong>Image built{build.scan ? ' and scanned' : ''}</strong><p>Deployment is not connected yet; this image is ready for the next step.</p></div></div>}
+    <div className="detail-grid">
+      <section className="section-panel"><div className="section-heading"><h2>Source and image</h2><Icon name="git"/></div>
+        <dl className="identity-list">{([['Repository', build.repository_url], ['Branch', build.branch], ['Commit', build.source_commit], ['Image', build.image], ['Image digest', build.image_digest]] as [string, string | null][]).map(([term, value]) =>
+          <div key={term}><dt>{term}</dt><dd>{value ? <span className="code-value full"><code>{value}</code></span> : <span className="not-recorded">{active ? 'Not yet' : 'Not recorded'}</span>}</dd></div>)}</dl></section>
+      <section className="section-panel"><div className="section-heading"><div><h2>Vulnerability scan</h2><p>HIGH and CRITICAL findings block the build.</p></div><Icon name="shield"/></div>
+        {build.scan ? <><dl className="identity-list"><div><dt>Result</dt><dd><span className={`scan-label ${build.scan.critical + build.scan.high ? 'bad' : 'good'}`}>{build.scan.critical} critical · {build.scan.high} high</span></dd></div></dl>
+          {build.scan.findings?.length ? <ul className="change-list scan-findings">{build.scan.findings.map(f => <li key={f.id + f.package}><strong>{f.severity}</strong> {f.id} in <code>{f.package}</code>{f.fixed ? ` — fixed in ${f.fixed}` : ' — no fix yet'}</li>)}</ul> : null}</>
+          : <Empty title={active ? 'Not scanned yet' : 'No scan recorded'}>{active ? 'The scan runs after the image is built.' : 'The build ended before scanning, or scanning is turned off on the builder.'}</Empty>}</section>
+    </div>
+    <section className="section-panel"><div className="section-heading"><div><h2>Build log</h2><p>{lines.length} of {build.log_lines} lines{active ? ' · updating live' : ''}</p></div>
+      <label className="toggle"><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)}/>Follow output</label></div>
+      <div className="build-log" ref={logBox} role="log" aria-live="off" tabIndex={0}>{lines.length ? lines.map(entry =>
+        <div key={entry.seq} className={`log-line ${entry.stream}`}><span className="log-stage">{entry.stage}</span><span className="log-text">{entry.line}</span></div>)
+        : <div className="log-line system"><span className="log-text">Waiting for the build worker…</span></div>}</div></section>
+  </>;
+}
+
 function ProjectsView({ session, route, onExpired, onToast }: { session: Session; route: string; onExpired: (message: string) => void; onToast: (message: string) => void }) {
   const rest = route.slice('/projects'.length).replace(/^\//, '');
   if (rest === 'new') {
@@ -319,6 +425,8 @@ function ProjectsView({ session, route, onExpired, onToast }: { session: Session
       <section className="section-panel"><ProjectEditor session={session} onExpired={onExpired} onCancel={() => { window.location.hash = '/projects'; }}
         onSaved={saved => { onToast('Project created'); window.location.hash = `/projects/${saved.slug}`; }}/></section></>;
   }
+  const buildRoute = rest.match(/^([a-z0-9-]+)\/builds\/(\d+)$/);
+  if (buildRoute) return <BuildDetail key={rest} session={session} slug={buildRoute[1]} number={Number(buildRoute[2])} onExpired={onExpired} onToast={onToast}/>;
   if (rest) return <ProjectDetail key={rest} session={session} slug={decodeURIComponent(rest)} onExpired={onExpired} onToast={onToast}/>;
   return <ProjectList session={session} onExpired={onExpired}/>;
 }

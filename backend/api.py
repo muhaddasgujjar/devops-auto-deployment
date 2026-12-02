@@ -4,7 +4,7 @@ import json
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import ValidationError
@@ -13,12 +13,13 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
-                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate)
+                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
 from backend.browser import browser_identity, key_role, mount_browser
 from backend.projects import ProjectNotFound, ProjectService
+from backend.builds import BuildNotFound, BuildService
 
 
 def content_hash(payload):
@@ -63,11 +64,12 @@ def create_app(settings=None):
             return channel + ':' + role + ':' + digest[:12]
         return dependency
 
-    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier')
+    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder')
     write = authorize('developer', 'admin')
     admin = authorize('admin')
     recover = authorize('admin', 'recovery')
     notify = authorize('admin', 'notifier')
+    builder = authorize('builder')
 
     from backend.monitoring import MonitoringService
 
@@ -156,6 +158,40 @@ def create_app(settings=None):
     @app.get('/projects/{slug}/audit', dependencies=[Depends(admin)])
     def project_audit(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
         return ProjectService(request.app.state.service).audit(slug, limit)
+
+    @app.exception_handler(BuildNotFound)
+    async def build_not_found(request, exc):
+        return JSONResponse(status_code=404, content={'detail': 'Build not found'})
+
+    @app.post('/projects/{slug}/builds', status_code=201)
+    def request_build(request: Request, slug: ProjectSlug, actor=Depends(write)):
+        return BuildService(request.app.state.service).request(slug, actor)
+
+    @app.get('/projects/{slug}/builds', dependencies=[Depends(read)])
+    def project_builds(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+        return BuildService(request.app.state.service).list(slug, limit)
+
+    @app.get('/projects/{slug}/builds/{number}', dependencies=[Depends(read)])
+    def project_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1)):
+        return BuildService(request.app.state.service).get(slug, number)
+
+    @app.get('/projects/{slug}/builds/{number}/logs', dependencies=[Depends(read)])
+    def project_build_logs(request: Request, slug: ProjectSlug, number: int = Path(ge=1),
+                           after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000)):
+        return BuildService(request.app.state.service).logs(slug, number, after, limit)
+
+    @app.post('/projects/{slug}/builds/{number}/cancel')
+    def cancel_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1), actor=Depends(write)):
+        return BuildService(request.app.state.service).cancel(slug, number, actor)
+
+    @app.post('/builder/claim')
+    def builder_claim(request: Request, actor=Depends(builder)):
+        return BuildService(request.app.state.service).claim(actor)
+
+    @app.post('/builder/builds/{build_id}/events')
+    async def builder_event(build_id: str, request: Request, actor=Depends(builder)):
+        envelope = parse(await body(request), BuildEvent)
+        return await run_in_threadpool(BuildService(request.app.state.service).event, build_id, envelope, actor)
 
     async def body(request):
         chunks, length = [], 0
