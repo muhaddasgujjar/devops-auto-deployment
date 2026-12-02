@@ -156,9 +156,9 @@ def main():
         summary['deployment_live'] = {k: first[k] for k in ('number', 'state', 'image', 'manifest_sha256', 'url', 'checks', 'failure_reason', 'diagnosis')}
         (OUT / 'deploy-1.log').write_text('\n'.join(logs(client, f"/projects/{SLUG}/deployments/{first['number']}")), encoding='utf-8')
         check('deployment went live', first['state'] == 'live', first.get('failure_reason') or '')
-        checks = first.get('checks') or {}
-        check('release check passed with measured numbers', checks.get('passed') is True and checks.get('requests') == 40,
-              f"errors {checks.get('error_percent')}%, p95 {checks.get('p95_ms')} ms, statuses {checks.get('statuses')}")
+        measured = first.get('checks') or {}
+        check('release check passed with measured numbers', measured.get('passed') is True and measured.get('requests') == 40,
+              f"errors {measured.get('error_percent')}%, p95 {measured.get('p95_ms')} ms, statuses {measured.get('statuses')}")
         check('public address recorded', first.get('url') == f'http://{SLUG}.{BASE_DOMAIN}:{INGRESS_PORT}', str(first.get('url')))
         status, page = public_get('/')
         check('live app answers on its public address', status == 200 and 'release-lab-e2e-sample: deployed' in page, f'{status} {page.strip()[:120]}')
