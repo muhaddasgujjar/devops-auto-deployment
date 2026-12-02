@@ -1,0 +1,119 @@
+// Client-side mirror of backend/contracts.py project rules. The API stays authoritative;
+// this only lets people see mistakes before submitting.
+
+export const RESERVED = ['release-demo', 'default', 'argocd', 'monitoring', 'jenkins', 'demo-dev', 'platform', 'system'];
+export const DEFAULTS = { port: 8080, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256 };
+const SLUG = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+const PATH = /^\/[A-Za-z0-9._~/-]{0,200}$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+const SECRET_LIKE = /(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)/;
+const RESERVED_ENV = /^(APP_REVISION|DEMO_MODE|DEMO_FAULT_FILE|KUBERNETES_.*)$/;
+const LIMITS = { port: [1024, 65535], replicas: [1, 5], cpu_millicores: [50, 2000], memory_mib: [64, 2048] };
+
+export function emptyForm() {
+  return { slug: '', display_name: '', repository_url: '', branch: '', ...Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(v)])), env: [] };
+}
+
+export function formFromProject(project) {
+  return {
+    slug: project.slug, display_name: project.display_name, repository_url: project.repository_url || '', branch: project.branch || '',
+    port: String(project.port), health_path: project.health_path, readiness_path: project.readiness_path,
+    replicas: String(project.replicas), cpu_millicores: String(project.cpu_millicores), memory_mib: String(project.memory_mib),
+    env: Object.entries(project.env || {}).map(([name, value]) => ({ name, value })),
+  };
+}
+
+function integer(value) { return /^\d{1,6}$/.test(String(value).trim()) ? Number(value) : NaN; }
+
+export function validRepository(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password && !url.includes('@')
+      && !parsed.search && !parsed.hash && !/\s/.test(url) && parsed.pathname.length > 1 && url.length <= 500;
+  } catch { return false; }
+}
+
+export function validBranch(branch) {
+  return /^[A-Za-z0-9._/-]{1,200}$/.test(branch) && !branch.includes('..') && !branch.includes('//')
+    && !/^[/.-]/.test(branch) && !/(\/|\.lock|\.)$/.test(branch);
+}
+
+// Returns { field: message } for every problem; empty object means the form can be submitted.
+export function validate(form, { creating }) {
+  const errors = {};
+  if (creating) {
+    if (!SLUG.test(form.slug)) errors.slug = 'Use 3–40 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen.';
+    else if (RESERVED.includes(form.slug) || form.slug.startsWith('kube-') || form.slug.includes('--')) errors.slug = 'This name is reserved by the platform.';
+  }
+  if (!form.display_name.trim()) errors.display_name = 'Enter a display name.';
+  else if (form.display_name.length > 80) errors.display_name = 'Use at most 80 characters.';
+  else if (form.display_name !== form.display_name.trim()) errors.display_name = 'Remove leading or trailing spaces.';
+  const repo = form.repository_url.trim(), branch = form.branch.trim();
+  if (repo || branch) {
+    if (!repo) errors.repository_url = 'Enter the repository URL, or clear the branch.';
+    else if (!validRepository(repo)) errors.repository_url = 'Use a plain https:// repository URL without credentials, query or fragment.';
+    if (!branch) errors.branch = 'Enter the branch, or clear the repository URL.';
+    else if (!validBranch(branch)) errors.branch = 'This is not a valid Git branch name.';
+  }
+  for (const [field, [min, max]] of Object.entries(LIMITS)) {
+    const value = integer(form[field]);
+    if (!Number.isInteger(value) || value < min || value > max) errors[field] = `Enter a whole number from ${min} to ${max}.`;
+  }
+  for (const field of ['health_path', 'readiness_path'])
+    if (!PATH.test(form[field])) errors[field] = 'Use an absolute path such as /healthz (letters, digits, . _ ~ / - only).';
+  const names = new Set(); const envErrors = [];
+  if (form.env.length > 50) errors.env = 'At most 50 environment variables are supported.';
+  form.env.forEach((row, index) => {
+    let message = '';
+    if (!ENV_NAME.test(row.name)) message = 'Use UPPER_SNAKE_CASE, up to 64 characters.';
+    else if (RESERVED_ENV.test(row.name)) message = 'This name is reserved by the platform.';
+    else if (SECRET_LIKE.test(row.name)) message = 'Looks like a secret. Secrets are not stored in project settings.';
+    else if (names.has(row.name)) message = 'Duplicate name.';
+    else if (row.value.length > 4096 || row.value.includes('\0')) message = 'Value is too long.';
+    names.add(row.name);
+    if (message) envErrors[index] = message;
+  });
+  if (envErrors.length) errors.env_rows = envErrors;
+  return errors;
+}
+
+export function toSettings(form) {
+  const repo = form.repository_url.trim(), branch = form.branch.trim();
+  return {
+    display_name: form.display_name, repository_url: repo || null, branch: branch || null,
+    port: integer(form.port), health_path: form.health_path, readiness_path: form.readiness_path,
+    replicas: integer(form.replicas), cpu_millicores: integer(form.cpu_millicores), memory_mib: integer(form.memory_mib),
+    env: Object.fromEntries(form.env.map(row => [row.name, row.value])),
+  };
+}
+
+export function createPayload(form) {
+  const settings = toSettings(form);
+  const body = { slug: form.slug, ...settings };
+  if (!settings.repository_url) { delete body.repository_url; delete body.branch; }
+  return body;
+}
+
+// Only fields that actually changed, so concurrent edits to other fields are not silently reverted.
+export function updatePayload(project, form) {
+  const next = toSettings(form); const changes = {};
+  for (const [key, value] of Object.entries(next)) {
+    const before = project[key] ?? null;
+    if (JSON.stringify(key === 'env' ? sortKeys(before || {}) : before) !== JSON.stringify(key === 'env' ? sortKeys(value) : value)) changes[key] = value;
+  }
+  if ('repository_url' in changes || 'branch' in changes) { changes.repository_url = next.repository_url; changes.branch = next.branch; }
+  return Object.keys(changes).length ? { expected_version: project.version, ...changes } : null;
+}
+
+function sortKeys(object) { return Object.fromEntries(Object.entries(object).sort(([a], [b]) => a.localeCompare(b))); }
+
+// Maps the API's [{field, message}] list onto form fields.
+export function serverErrors(detail) {
+  if (!Array.isArray(detail)) return {};
+  const errors = {};
+  for (const item of detail) {
+    const field = String(item.field || 'body').split('.')[0];
+    errors[field in DEFAULTS || ['slug', 'display_name', 'repository_url', 'branch', 'env'].includes(field) ? field : 'form'] = item.message;
+  }
+  return errors;
+}

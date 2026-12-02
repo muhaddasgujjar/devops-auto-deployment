@@ -12,11 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import load_settings
-from backend.contracts import CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult
+from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
+                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
 from backend.browser import browser_identity, key_role, mount_browser
+from backend.projects import ProjectNotFound, ProjectService
 
 
 def content_hash(payload):
@@ -124,6 +126,37 @@ def create_app(settings=None):
         envelope = parse(await body(request), RecoveryEvent)
         return await run_in_threadpool(RecoveryService(request.app.state.service).event, recovery_id, envelope, actor)
 
+    @app.exception_handler(ProjectNotFound)
+    async def project_not_found(request, exc):
+        return JSONResponse(status_code=404, content={'detail': 'Project not found'})
+
+    @app.get('/projects', dependencies=[Depends(read)])
+    def projects(request: Request, include_archived: bool = False, limit: int = Query(100, ge=1, le=100)):
+        return ProjectService(request.app.state.service).list(include_archived, limit)
+
+    @app.post('/projects', status_code=201)
+    async def create_project(request: Request, actor=Depends(write)):
+        envelope = parse(await body(request), ProjectCreate)
+        return await run_in_threadpool(ProjectService(request.app.state.service).create, envelope, actor)
+
+    @app.get('/projects/{slug}', dependencies=[Depends(read)])
+    def project(request: Request, slug: ProjectSlug):
+        return ProjectService(request.app.state.service).get(slug)
+
+    @app.patch('/projects/{slug}')
+    async def update_project(slug: ProjectSlug, request: Request, actor=Depends(write)):
+        envelope = parse(await body(request), ProjectUpdate)
+        return await run_in_threadpool(ProjectService(request.app.state.service).update, slug, envelope, actor)
+
+    @app.post('/projects/{slug}/archive')
+    async def archive_project(slug: ProjectSlug, request: Request, actor=Depends(admin)):
+        envelope = parse(await body(request), ProjectArchive)
+        return await run_in_threadpool(ProjectService(request.app.state.service).archive, slug, envelope, actor)
+
+    @app.get('/projects/{slug}/audit', dependencies=[Depends(admin)])
+    def project_audit(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+        return ProjectService(request.app.state.service).audit(slug, limit)
+
     async def body(request):
         chunks, length = [], 0
         async for chunk in request.stream():
@@ -137,7 +170,14 @@ def create_app(settings=None):
         try:
             json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
             return contract.model_validate_json(raw)
-        except (ValidationError, ValueError):
+        except ValidationError as error:
+            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive):
+                # People fix these by hand: name each field and rule, never echo submitted values.
+                raise HTTPException(422, [{'field': '.'.join(str(p) for p in item['loc']) or 'body',
+                                           'message': item['msg'].removeprefix('Value error, ')}
+                                          for item in error.errors(include_input=False, include_url=False)[:20]])
+            raise HTTPException(422, 'Payload does not match the release evidence contract')
+        except ValueError:
             raise HTTPException(422, 'Payload does not match the release evidence contract')
 
     @app.exception_handler(Conflict)
@@ -189,12 +229,14 @@ def create_app(settings=None):
         schemas = document.setdefault('components', {}).setdefault('schemas', {})
         # Bodies are streamed manually for size and exact-byte HMAC validation.
         # Publish their actual Pydantic contracts explicitly for API consumers.
-        for path, contract in (('/imports', ImportRequest), ('/callbacks', CallbackRequest),
-                               ('/recovery/health', HealthWindow), ('/recoveries/{recovery_id}/events', RecoveryEvent)):
+        for path, method, contract in (('/imports', 'post', ImportRequest), ('/callbacks', 'post', CallbackRequest),
+                               ('/recovery/health', 'post', HealthWindow), ('/recoveries/{recovery_id}/events', 'post', RecoveryEvent),
+                               ('/projects', 'post', ProjectCreate), ('/projects/{slug}', 'patch', ProjectUpdate),
+                               ('/projects/{slug}/archive', 'post', ProjectArchive)):
             body_schema = contract.model_json_schema(ref_template='#/components/schemas/{model}')
             schemas.update(body_schema.pop('$defs', {}))
             schemas[contract.__name__] = body_schema
-            document['paths'][path]['post']['requestBody'] = {'required': True, 'content': {
+            document['paths'][path][method]['requestBody'] = {'required': True, 'content': {
                 'application/json': {'schema': {'$ref': '#/components/schemas/' + contract.__name__}}}}
         document['paths']['/callbacks']['post']['parameters'] = [
             {'in': 'header', 'name': name, 'required': True, 'schema': {'type': 'string'}}

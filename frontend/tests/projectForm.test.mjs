@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch } from '../src/projectForm.mjs';
+
+const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
+  port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' } };
+const form = overrides => ({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop API', ...overrides });
+
+test('defaults are valid and match the API defaults', () => {
+  assert.deepEqual(validate(form({}), { creating: true }), {});
+  assert.deepEqual(createPayload(form({})), { slug: 'shop-api', display_name: 'Shop API', port: 8080, health_path: '/healthz',
+    readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: {} });
+});
+
+test('names follow the same rules as the API', () => {
+  for (const slug of ['Shop', 'ab', '-shop', 'shop-', 'a--b', 'release-demo', 'kube-x', 'x'.repeat(41)])
+    assert.ok(validate(form({ slug }), { creating: true }).slug, slug);
+  assert.equal(validate(form({ slug: 'Bad' }), { creating: false }).slug, undefined, 'slug is fixed after creation');
+});
+
+test('numbers, paths and repository rules are reported per field', () => {
+  const errors = validate(form({ port: '80', replicas: '6', cpu_millicores: '1.5', memory_mib: '', health_path: 'healthz', repository_url: 'https://x.com/a' }), { creating: true });
+  assert.deepEqual(Object.keys(errors).sort(), ['branch', 'cpu_millicores', 'health_path', 'memory_mib', 'port', 'replicas']);
+  assert.ok(!validRepository('http://github.com/a/b'));
+  assert.ok(!validRepository('https://user:pat@github.com/a/b'));
+  assert.ok(!validRepository('https://github.com'));
+  assert.ok(validRepository('https://github.com/acme/shop.git'));
+  for (const branch of ['../x', 'a..b', 'x.lock', '/x', 'x/', 'a b']) assert.ok(!validBranch(branch), branch);
+  assert.ok(validBranch('feature/login-1'));
+});
+
+test('secret-like, reserved and duplicate environment names are blocked', () => {
+  const errors = validate(form({ env: [{ name: 'DB_PASSWORD', value: 'x' }, { name: 'APP_REVISION', value: 'x' }, { name: 'lower', value: 'x' },
+    { name: 'LOG_LEVEL', value: 'info' }, { name: 'LOG_LEVEL', value: 'debug' }] }), { creating: true });
+  assert.match(errors.env_rows[0], /secret/);
+  assert.match(errors.env_rows[1], /reserved/);
+  assert.match(errors.env_rows[2], /UPPER_SNAKE_CASE/);
+  assert.equal(errors.env_rows[3], undefined);
+  assert.match(errors.env_rows[4], /Duplicate/);
+});
+
+test('updates send only changed fields with the expected version', () => {
+  assert.equal(updatePayload(project, formFromProject(project)), null, 'env order does not count as a change');
+  assert.deepEqual(updatePayload(project, { ...formFromProject(project), replicas: '3' }), { expected_version: 4, replicas: 3 });
+  assert.deepEqual(updatePayload(project, { ...formFromProject(project), branch: 'dev' }),
+    { expected_version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'dev' });
+  assert.deepEqual(updatePayload(project, { ...formFromProject(project), repository_url: '', branch: '' }),
+    { expected_version: 4, repository_url: null, branch: null });
+});
+
+test('server field errors map onto the form', () => {
+  assert.deepEqual(serverErrors([{ field: 'port', message: 'too low' }, { field: 'env', message: 'secret' }, { field: 'body', message: 'x' }]),
+    { port: 'too low', env: 'secret', form: 'x' });
+  assert.deepEqual(serverErrors('not a list'), {});
+});

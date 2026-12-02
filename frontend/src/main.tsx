@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Session } from './types';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, Session } from './types';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
 import './style.css';
 
 const iconPaths: Record<string, ReactNode> = {
@@ -25,6 +26,10 @@ const iconPaths: Record<string, ReactNode> = {
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></>,
   download: <><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></>,
   git: <><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10c0 6-12 3-12 8"/></>,
+  folder: <><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></>,
+  plus: <path d="M12 5v14M5 12h14"/>,
+  close: <path d="M6 6l12 12M18 6 6 18"/>,
+  edit: <><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/></>,
   empty: <><path d="m3 8 9-5 9 5v12H3V8Z"/><path d="M3 13h5l2 3h4l2-3h5"/></>,
 };
 function Icon({ name, className = '' }: { name: string; className?: string }) {
@@ -117,6 +122,207 @@ function MonitoringView({data}: {data: Data}) {
     <section className="section-panel"><div className="section-heading"><div><h2>Notification outbox</h2><p>Local receiver only · at most {monitor.policy.maximum_attempts} attempts · duplicate requests share one inbox receipt.</p></div></div><div className="table-scroll"><table><thead><tr><th>Alert transition</th><th>Delivery</th><th>Attempts</th><th>Created</th><th>Receipt recorded</th></tr></thead><tbody>{monitor.notifications.map(item=><tr key={item.id}><td>{label(item.payload.kind)} · {item.payload.state}</td><td><Badge value={item.state}/></td><td>{item.attempts}</td><td>{date(item.created_at)}</td><td>{item.delivered_at ? date(item.delivered_at) : 'Not acknowledged'}</td></tr>)}</tbody></table></div>{!monitor.notifications.length && <Empty title="No notifications queued"/>}</section><p className="subtle">Prometheus probe: {date(monitor.probe?.checked_at)}. Failed deliveries retry within the configured limit. The local inbox keeps one receipt per notification.</p></>;
 }
 
+// ---------------------------------------------------------------- Projects (settings only; no build/deploy yet)
+
+type FormState = { slug: string; display_name: string; repository_url: string; branch: string; port: string; health_path: string; readiness_path: string;
+  replicas: string; cpu_millicores: string; memory_mib: string; env: { name: string; value: string }[] };
+type FieldErrors = Record<string, string | string[] | undefined>;
+const canWrite = (session: Session) => session.role === 'developer' || session.role === 'admin';
+
+function writeHeaders(session: Session) { return { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf_token }; }
+
+function Field({ id, label, help, error, children }: { id: string; label: string; help?: string; error?: string; children: ReactNode }) {
+  return <div className={`field ${error ? 'has-error' : ''}`}>
+    <label htmlFor={id}>{label}</label>
+    {children}
+    {error ? <span className="field-error" id={id + '-error'} role="alert">{error}</span> : help ? <span className="field-help">{help}</span> : null}
+  </div>;
+}
+
+function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { session: Session; project?: Project; onSaved: (project: Project) => void; onCancel: () => void; onExpired: (message: string) => void }) {
+  const creating = !project;
+  const [form, setForm] = useState<FormState>(() => (project ? formFromProject(project) : emptyForm()) as FormState);
+  const [errors, setErrors] = useState<FieldErrors>({}); const [attempted, setAttempted] = useState(false);
+  const [busy, setBusy] = useState(false); const [banner, setBanner] = useState(''); const [conflict, setConflict] = useState(false);
+  const set = (field: keyof FormState, value: string) => { const next = { ...form, [field]: value }; setForm(next); if (attempted) setErrors(validate(next, { creating })); };
+  const setEnv = (rows: FormState['env']) => { const next = { ...form, env: rows }; setForm(next); if (attempted) setErrors(validate(next, { creating })); };
+  const input = (field: keyof FormState, props: Record<string, unknown> = {}) => <input id={'project-' + field} value={form[field] as string}
+    onChange={event => set(field, event.target.value)} aria-invalid={Boolean(errors[field])} aria-describedby={errors[field] ? `project-${field}-error` : undefined} {...props}/>;
+  async function submit(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    setAttempted(true); setBanner(''); setConflict(false);
+    const found = validate(form, { creating }); setErrors(found);
+    if (Object.keys(found).length) { setBanner('Fix the highlighted fields, then save again.'); return; }
+    const body = creating ? createPayload(form) : updatePayload(project!, form);
+    if (!body) { setBanner('Nothing changed.'); return; }
+    setBusy(true);
+    try {
+      const saved = await api<Project>(creating ? '/projects' : `/projects/${encodeURIComponent(project!.slug)}`,
+        { method: creating ? 'POST' : 'PATCH', headers: writeHeaders(session), body: JSON.stringify(body) });
+      onSaved(saved);
+    } catch (failure) {
+      const error = failure as ApiError;
+      if (error.status === 401) onExpired(error.message);
+      else if (error.status === 422) { setErrors(serverErrors(error.detail)); setBanner('The service rejected some fields. Fix them and save again.'); }
+      else if (error.status === 409) {
+        setConflict(!creating);
+        setBanner(creating ? 'A project with this name already exists. Choose another name.' : 'Your changes were not saved: someone else saved a newer version while you were editing.');
+        if (creating) setErrors({ slug: 'This name is taken.' });
+      }
+      else setBanner(error.message);
+    } finally { setBusy(false); }
+  }
+  const top = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (banner) top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [banner]);
+  const envRowErrors = (errors.env_rows as string[] | undefined) || [];
+  return <form ref={top} className="project-form" onSubmit={submit} noValidate>
+    {banner && <div className="form-error" role="alert"><Icon name="info"/><span>{banner}{conflict && <> <button type="button" className="inline-link" onClick={onCancel}>Discard my changes and reload</button></>}</span></div>}
+    {errors.form && <div className="form-error" role="alert"><Icon name="info"/><span>{errors.form as string}</span></div>}
+    <fieldset><legend>Identity</legend><div className="form-grid">
+      {creating
+        ? <Field id="project-slug" label="Project name" help="Lowercase letters, digits and hyphens. Cannot be changed later." error={errors.slug as string}>{input('slug', { placeholder: 'shop-api', autoComplete: 'off', spellCheck: false, maxLength: 40 })}</Field>
+        : <Field id="project-slug" label="Project name" help="Fixed after creation."><input id="project-slug" value={form.slug} disabled/></Field>}
+      <Field id="project-display_name" label="Display name" error={errors.display_name as string}>{input('display_name', { placeholder: 'Shop API', maxLength: 80 })}</Field>
+    </div></fieldset>
+    <fieldset><legend>Source <span className="optional">optional</span></legend><div className="form-grid">
+      <Field id="project-repository_url" label="Git repository (https)" help="Public https URL. Do not include tokens or passwords." error={errors.repository_url as string}>{input('repository_url', { placeholder: 'https://github.com/acme/shop-api.git', spellCheck: false, inputMode: 'url' })}</Field>
+      <Field id="project-branch" label="Branch" error={errors.branch as string}>{input('branch', { placeholder: 'main', spellCheck: false })}</Field>
+    </div></fieldset>
+    <fieldset><legend>Runtime</legend><div className="form-grid three">
+      <Field id="project-port" label="Container port" help="1024–65535" error={errors.port as string}>{input('port', { inputMode: 'numeric' })}</Field>
+      <Field id="project-health_path" label="Health check path" error={errors.health_path as string}>{input('health_path', { spellCheck: false })}</Field>
+      <Field id="project-readiness_path" label="Readiness path" error={errors.readiness_path as string}>{input('readiness_path', { spellCheck: false })}</Field>
+      <Field id="project-replicas" label="Replicas" help="1–5" error={errors.replicas as string}>{input('replicas', { inputMode: 'numeric' })}</Field>
+      <Field id="project-cpu_millicores" label="CPU (millicores)" help="50–2000 · 1000 = 1 CPU" error={errors.cpu_millicores as string}>{input('cpu_millicores', { inputMode: 'numeric' })}</Field>
+      <Field id="project-memory_mib" label="Memory (MiB)" help="64–2048" error={errors.memory_mib as string}>{input('memory_mib', { inputMode: 'numeric' })}</Field>
+    </div></fieldset>
+    <fieldset><legend>Environment variables <span className="optional">non-secret only</span></legend>
+      <p className="field-help">Stored in plain text. Names that look like secrets (PASSWORD, TOKEN, API_KEY…) are refused.</p>
+      {errors.env && <span className="field-error" role="alert">{errors.env as string}</span>}
+      <div className="env-rows">{form.env.map((row, index) => <div className={`env-row ${envRowErrors[index] ? 'has-error' : ''}`} key={index}>
+        <input aria-label={`Variable ${index + 1} name`} placeholder="LOG_LEVEL" value={row.name} spellCheck={false} aria-invalid={Boolean(envRowErrors[index])}
+          onChange={event => setEnv(form.env.map((r, i) => i === index ? { ...r, name: event.target.value.toUpperCase() } : r))}/>
+        <input aria-label={`Variable ${index + 1} value`} placeholder="info" value={row.value}
+          onChange={event => setEnv(form.env.map((r, i) => i === index ? { ...r, value: event.target.value } : r))}/>
+        <button type="button" className="icon-button" aria-label={`Remove variable ${index + 1}`} title="Remove" onClick={() => setEnv(form.env.filter((_, i) => i !== index))}><Icon name="close"/></button>
+        {envRowErrors[index] && <span className="field-error" role="alert">{envRowErrors[index]}</span>}
+      </div>)}</div>
+      <button type="button" className="button secondary" disabled={form.env.length >= 50} onClick={() => setEnv([...form.env, { name: '', value: '' }])}><Icon name="plus"/>Add variable</button>
+    </fieldset>
+    <div className="form-actions"><button type="button" className="button secondary" onClick={onCancel} disabled={busy}>Cancel</button>
+      <button type="submit" className="button primary" disabled={busy}>{busy ? 'Saving…' : creating ? 'Create project' : 'Save changes'}</button></div>
+  </form>;
+}
+
+function ProjectList({ session, onExpired }: { session: Session; onExpired: (message: string) => void }) {
+  const [projects, setProjects] = useState<Project[] | null>(null); const [error, setError] = useState('');
+  const [search, setSearch] = useState(''); const [archived, setArchived] = useState(false);
+  useEffect(() => {
+    const active = new AbortController();
+    api<Project[]>('/projects?include_archived=true', { signal: active.signal }).then(setProjects).catch(failure => {
+      if ((failure as Error).name === 'AbortError') return;
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message);
+    });
+    return () => active.abort();
+  }, [onExpired]);
+  const shown = (projects || []).filter(p => (archived || p.state === 'active') && `${p.slug} ${p.display_name} ${p.repository_url || ''}`.toLowerCase().includes(search.toLowerCase()));
+  return <>
+    <div className="page-heading"><div><span className="eyebrow">ONBOARDING</span><h1>Projects</h1><p>Applications registered for delivery and their runtime settings.</p></div>
+      {canWrite(session) && <a className="button primary" href="#/projects/new"><Icon name="plus"/>New project</a>}</div>
+    <div className="notice"><Icon name="info"/><div><strong>Settings only for now</strong><p>Saving a project records its configuration. Fetching source, building and deploying it are not connected yet.</p></div></div>
+    {error ? <section className="section-panel"><Empty title="Projects are unavailable">{error}</Empty></section> : !projects ? <div className="skeleton" aria-label="Loading projects"><span/><span/><span/></div> :
+    <section className="section-panel">
+      <div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search projects" placeholder="Search name or repository…" value={search} onChange={event => setSearch(event.target.value)}/></label>
+        <label className="toggle"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)}/>Show archived</label></div>
+      {!shown.length ? <Empty title={projects.length ? 'No matching projects' : 'No projects yet'}>{projects.length ? 'Try another search or show archived projects.' : canWrite(session) ? 'Create the first project to register an application.' : 'A developer or admin can register the first project.'}</Empty> :
+      <div className="table-scroll"><table><thead><tr><th>Project</th><th>State</th><th>Source</th><th>Runtime</th><th>Version</th><th>Updated</th><th><span className="sr-only">Details</span></th></tr></thead>
+        <tbody>{shown.map(p => <tr key={p.slug}>
+          <td><a className="release-link" href={`#/projects/${p.slug}`}><strong>{p.display_name}</strong><span>{p.slug}</span></a></td>
+          <td><Badge value={p.state}/></td>
+          <td>{p.repository_url ? <span className="code-value"><code title={p.repository_url}>{p.repository_url.replace(/^https:\/\//, '')}</code> · {p.branch}</span> : <span className="not-recorded">No source yet</span>}</td>
+          <td>:{p.port} · {p.replicas}× {p.cpu_millicores}m / {p.memory_mib}Mi</td>
+          <td>v{p.version}</td><td><time title={date(p.updated_at)}>{relative(p.updated_at)}</time></td>
+          <td><a className="row-link" href={`#/projects/${p.slug}`} aria-label={`View project ${p.slug}`}><Icon name="chevron"/></a></td>
+        </tr>)}</tbody></table></div>}
+      <div className="table-footer">{shown.length} of {projects.length} projects</div>
+    </section>}
+  </>;
+}
+
+function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session; slug: string; onExpired: (message: string) => void; onToast: (message: string) => void }) {
+  const [project, setProject] = useState<Project | null>(null); const [error, setError] = useState(''); const [editing, setEditing] = useState(false);
+  const [history, setHistory] = useState<ProjectAudit[] | null>(null); const [confirm, setConfirm] = useState(''); const [archiving, setArchiving] = useState(false); const [archiveError, setArchiveError] = useState('');
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const loaded = await api<Project>(`/projects/${encodeURIComponent(slug)}`); setProject(loaded);
+      if (session.role === 'admin') setHistory(await api<ProjectAudit[]>(`/projects/${encodeURIComponent(slug)}/audit`));
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message);
+      else setError(failure instanceof ApiError && (failure.status === 404 || failure.status === 422) ? 'This project does not exist.' : (failure as Error).message);
+    }
+  }, [slug, session.role, onExpired]);
+  useEffect(() => { void load(); }, [load]);
+  async function archive() {
+    if (!project || confirm !== project.slug || archiving) return;
+    setArchiving(true); setArchiveError('');
+    try {
+      await api<Project>(`/projects/${encodeURIComponent(project.slug)}/archive`, { method: 'POST', headers: writeHeaders(session), body: JSON.stringify({ expected_version: project.version }) });
+      setConfirm(''); onToast('Project archived'); await load();
+    } catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setArchiveError((failure as Error).message); }
+    finally { setArchiving(false); }
+  }
+  const back = <a href="#/projects" className="back-link"><Icon name="back"/>All projects</a>;
+  if (error) return <>{back}<section className="section-panel"><Empty title="Project unavailable">{error}</Empty></section></>;
+  if (!project) return <>{back}<div className="skeleton" aria-label="Loading project"><span/><span/></div></>;
+  const active = project.state === 'active';
+  const rows: [string, ReactNode][] = [
+    ['Repository', project.repository_url ? <code>{project.repository_url}</code> : <span className="not-recorded">No source yet</span>], ['Branch', project.branch || '—'],
+    ['Container port', project.port], ['Health check path', <code>{project.health_path}</code>], ['Readiness path', <code>{project.readiness_path}</code>],
+    ['Replicas', project.replicas], ['CPU', `${project.cpu_millicores} millicores`], ['Memory', `${project.memory_mib} MiB`],
+    ['Created', `${date(project.created_at)} · ${project.created_by}`], ['Last change', `${date(project.updated_at)} · ${project.updated_by}`],
+  ];
+  return <>{back}
+    <div className="page-heading"><div><span className="eyebrow">PROJECT · v{project.version}</span><h1>{project.display_name} <Badge value={project.state}/></h1><p><code>{project.slug}</code></p></div>
+      {canWrite(session) && active && !editing && <button className="button secondary" onClick={() => setEditing(true)}><Icon name="edit"/>Edit settings</button>}</div>
+    {!active && <div className="notice"><Icon name="lock"/><div><strong>Archived</strong><p>Archived projects are read-only. The name stays reserved so history remains unambiguous.</p></div></div>}
+    {editing ? <section className="section-panel"><div className="section-heading"><div><h2>Edit settings</h2><p>Only changed fields are sent. If someone else saved in the meantime, you will be asked to reload.</p></div></div>
+      <ProjectEditor session={session} project={project} onExpired={onExpired} onCancel={() => { setEditing(false); void load(); }}
+        onSaved={saved => { setProject(saved); setEditing(false); onToast('Project saved'); void load(); }}/></section> :
+    <div className="detail-grid">
+      <section className="section-panel"><div className="section-heading"><h2>Settings</h2><Icon name="build"/></div>
+        <dl className="identity-list">{rows.map(([term, value]) => <div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl></section>
+      <section className="section-panel"><div className="section-heading"><div><h2>Environment variables</h2><p>Non-secret configuration passed to the application.</p></div></div>
+        {Object.keys(project.env).length
+          ? <dl className="identity-list">{Object.entries(project.env).sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => <div key={name}><dt><code>{name}</code></dt><dd><code>{value || '(empty)'}</code></dd></div>)}</dl>
+          : <Empty title="No variables">This project does not set any environment variables.</Empty>}</section>
+    </div>}
+    {session.role === 'admin' && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Admin only.</p></div></div>
+      <div className="audit-list">{history.map(entry => <article key={entry.id} className="audit-entry"><time>{date(entry.created_at)}</time><div>
+        <strong>{entry.action === 'project_created' ? 'Created' : entry.action === 'project_archived' ? 'Archived' : 'Updated'} · v{entry.version}</strong> <span className="subtle">{entry.actor}</span>
+        {entry.data.changes && <ul className="change-list">{Object.entries(entry.data.changes).map(([field, change]) => <li key={field}><code>{field}</code>: {JSON.stringify(change.from)} → {JSON.stringify(change.to)}</li>)}</ul>}
+      </div></article>)}</div></section>}
+    {session.role === 'admin' && active && !editing && <section className="section-panel danger-zone"><div className="section-heading"><div><h2>Archive project</h2><p>Hides the project and makes it read-only. This cannot be undone from the portal.</p></div></div>
+      <div className="danger-body"><label htmlFor="archive-confirm">Type <code>{project.slug}</code> to confirm</label>
+        <div className="danger-row"><input id="archive-confirm" value={confirm} onChange={event => setConfirm(event.target.value)} autoComplete="off" spellCheck={false}/>
+          <button className="button danger" disabled={confirm !== project.slug || archiving} onClick={() => void archive()}>{archiving ? 'Archiving…' : 'Archive project'}</button></div>
+        {archiveError && <span className="field-error" role="alert">{archiveError}</span>}</div></section>}
+  </>;
+}
+
+function ProjectsView({ session, route, onExpired, onToast }: { session: Session; route: string; onExpired: (message: string) => void; onToast: (message: string) => void }) {
+  const rest = route.slice('/projects'.length).replace(/^\//, '');
+  if (rest === 'new') {
+    if (!canWrite(session)) return <section className="section-panel"><div className="permission-empty"><Icon name="lock"/><h2>Developer access required</h2><p>Your role can view projects. Creating one requires a developer or admin session.</p><a className="text-link" href="#/projects">Back to projects <Icon name="arrow"/></a></div></section>;
+    return <><a href="#/projects" className="back-link"><Icon name="back"/>All projects</a>
+      <div className="page-heading"><div><span className="eyebrow">ONBOARDING</span><h1>New project</h1><p>Register an application. Defaults suit a small web service.</p></div></div>
+      <section className="section-panel"><ProjectEditor session={session} onExpired={onExpired} onCancel={() => { window.location.hash = '/projects'; }}
+        onSaved={saved => { onToast('Project created'); window.location.hash = `/projects/${saved.slug}`; }}/></section></>;
+  }
+  if (rest) return <ProjectDetail key={rest} session={session} slug={decodeURIComponent(rest)} onExpired={onExpired} onToast={onToast}/>;
+  return <ProjectList session={session} onExpired={onExpired}/>;
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(); const [notice, setNotice] = useState('');
   const [data, setData] = useState<Data | null>(null); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
@@ -140,6 +346,9 @@ function App() {
       else setError((failure as Error).message);
     } finally { if (requestId === generation.current) setBusy(false); }
   }, []);
+  // Stable identities: child pages use these in effect dependencies and must not refetch on every render.
+  const onExpired = useCallback((message: string) => expired(message), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const onToast = useCallback((message: string) => setToast(message), []);
   useEffect(() => { api<Session>('/auth/session').then(setSession).catch(failure => { setSession(null); if (!(failure instanceof ApiError) || failure.status !== 401) setNotice('The API is unavailable. Start the service and try again.'); }); }, []);
   const signedIn = Boolean(session);
   useEffect(() => {
@@ -159,12 +368,12 @@ function App() {
   }
   if (session === undefined) return <main className="boot"><Brand/><p>Connecting to your release lab…</p></main>;
   if (!session) return <SignIn notice={notice} onSession={identity => { setNotice(''); setLogoutError(''); setSession(identity); setData(null); window.location.hash = '/'; }}/>;
-  const view = route.startsWith('/releases') ? 'releases' : route.startsWith('/builds') ? 'builds' : route.startsWith('/recoveries') ? 'recoveries' : route.startsWith('/monitoring') ? 'monitoring' : route.startsWith('/audit') ? 'audit' : 'overview';
+  const view = route.startsWith('/projects') ? 'projects' : route.startsWith('/releases') ? 'releases' : route.startsWith('/builds') ? 'builds' : route.startsWith('/recoveries') ? 'recoveries' : route.startsWith('/monitoring') ? 'monitoring' : route.startsWith('/audit') ? 'audit' : 'overview';
   const detailId = route.startsWith('/releases/') ? route.slice('/releases/'.length) : undefined;
   const selected = detailId ? data?.releases.find(r => r.id === detailId) : null;
-  const navigation = [['overview', 'Environment', 'grid', '/'], ['releases', 'Releases', 'releases', '/releases'], ['builds', 'Builds & artifacts', 'build', '/builds'], ['recoveries', 'Recovery history', 'shield', '/recoveries'], ['monitoring', 'Monitoring', 'grid', '/monitoring'], ['audit', 'Audit trail', 'audit', '/audit']];
+  const navigation = [['overview', 'Environment', 'grid', '/'], ['projects', 'Projects', 'folder', '/projects'], ['releases', 'Releases', 'releases', '/releases'], ['builds', 'Builds & artifacts', 'build', '/builds'], ['recoveries', 'Recovery history', 'shield', '/recoveries'], ['monitoring', 'Monitoring', 'grid', '/monitoring'], ['audit', 'Audit trail', 'audit', '/audit']];
   return <div className="app-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a><aside className="sidebar"><a href="#/" className="brand-link" aria-label="Release Lab overview"><Brand/></a><div className="workspace"><span className="workspace-icon">RL</span><div><strong>Release workspace</strong><span>Local environment</span></div><span className="workspace-square"/></div><span className="nav-label">WORKSPACE</span><nav aria-label="Workspace navigation">{navigation.map(([key, title, icon, path]) => <a key={key} href={'#' + path} className={view === key ? 'active' : ''} aria-label={title} aria-current={view === key ? 'page' : undefined}><Icon name={icon}/><span>{title}</span>{key === 'audit' && session.role !== 'admin' && <Icon name="lock" className="nav-lock"/>}</a>)}</nav><div className="sidebar-bottom"><span className="sidebar-info"><Icon name="shield"/><span>Evidence-led delivery<br/><small>Observe. Inspect. Understand.</small></span></span><div className="sidebar-version"><span className="dot"/>LOCAL RELEASE LAB</div></div></aside>
-    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{data?.environment.project || 'Environment'}</strong></div><div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.role === 'read' ? 'Read access' : session.role === 'admin' ? 'Admin access' : 'Developer access'}</span><span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span><button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header><main id="main-content" className="main-content" tabIndex={-1}><div className="utility-row"><span><span className={`dot ${error ? 'offline-dot' : ''}`}/>{error ? 'Refresh unavailable' : busy ? 'Refreshing records…' : data ? `Loaded ${relative(data.loadedAt)}` : 'Loading records…'}</span><button className="button refresh-button" disabled={busy} onClick={() => void refresh()}><Icon name="refresh" className={busy ? 'spinning' : ''}/>{busy ? 'Refreshing' : 'Refresh'}</button></div>{logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}{error && <div className="notice error-notice" role="alert"><Icon name="info"/><div><strong>Unable to refresh records</strong><p>{error}{data ? ` Last loaded ${date(data.loadedAt)}.` : ''}</p></div></div>}{!data ? (error ? <Empty title="Records are unavailable">Check the API service, then use Refresh to retry.</Empty> : <div className="skeleton" aria-label="Loading environment"><span/><span/><span/></div>) : detailId ? selected ? <Details release={selected} onCopy={copy}/> : <Empty title="Release not in this view"><a className="text-link" href="#/releases">Back to the latest releases</a></Empty> : view === 'releases' ? <Releases releases={data.releases}/> : view === 'builds' ? <BuildHistory builds={data.builds} releases={data.releases}/> : view === 'recoveries' ? <Recoveries entries={data.recoveries} onCopy={copy}/> : view === 'monitoring' ? <MonitoringView data={data}/> : view === 'audit' ? <AuditTrail entries={data.audit} allowed={data.auditAllowed}/> : <Overview data={data} disconnected={Boolean(error)} onCopy={copy}/>}</main><footer className="app-footer"><span>Release Lab</span><span>Recorded evidence · Controller-owned delivery</span></footer></div>{toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
+    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{data?.environment.project || 'Environment'}</strong></div><div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.role === 'read' ? 'Read access' : session.role === 'admin' ? 'Admin access' : 'Developer access'}</span><span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span><button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header><main id="main-content" className="main-content" tabIndex={-1}><div className="utility-row"><span><span className={`dot ${error ? 'offline-dot' : ''}`}/>{error ? 'Refresh unavailable' : busy ? 'Refreshing records…' : data ? `Loaded ${relative(data.loadedAt)}` : 'Loading records…'}</span><button className="button refresh-button" disabled={busy} onClick={() => void refresh()}><Icon name="refresh" className={busy ? 'spinning' : ''}/>{busy ? 'Refreshing' : 'Refresh'}</button></div>{logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}{error && <div className="notice error-notice" role="alert"><Icon name="info"/><div><strong>Unable to refresh records</strong><p>{error}{data ? ` Last loaded ${date(data.loadedAt)}.` : ''}</p></div></div>}{view === 'projects' ? <ProjectsView session={session} route={route} onExpired={onExpired} onToast={onToast}/> : !data ? (error ? <Empty title="Records are unavailable">Check the API service, then use Refresh to retry.</Empty> : <div className="skeleton" aria-label="Loading environment"><span/><span/><span/></div>) : detailId ? selected ? <Details release={selected} onCopy={copy}/> : <Empty title="Release not in this view"><a className="text-link" href="#/releases">Back to the latest releases</a></Empty> : view === 'releases' ? <Releases releases={data.releases}/> : view === 'builds' ? <BuildHistory builds={data.builds} releases={data.releases}/> : view === 'recoveries' ? <Recoveries entries={data.recoveries} onCopy={copy}/> : view === 'monitoring' ? <MonitoringView data={data}/> : view === 'audit' ? <AuditTrail entries={data.audit} allowed={data.auditAllowed}/> : <Overview data={data} disconnected={Boolean(error)} onCopy={copy}/>}</main><footer className="app-footer"><span>Release Lab</span><span>Recorded evidence · Controller-owned delivery</span></footer></div>{toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);
