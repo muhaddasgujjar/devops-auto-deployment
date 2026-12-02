@@ -332,3 +332,15 @@ class DeployEvent(Contract):
         if self.diagnosis is not None and len(json.dumps(self.diagnosis)) > 20000:
             raise ValueError('Diagnosis is too large')
         return self
+
+
+GitHubLogin = Annotated[str, Field(pattern=r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$')]
+
+
+class MemberAdd(Contract):
+    login: GitHubLogin
+    role: Literal['owner', 'developer', 'viewer']
+
+
+class MemberUpdate(Contract):
+    role: Literal['owner', 'developer', 'viewer']

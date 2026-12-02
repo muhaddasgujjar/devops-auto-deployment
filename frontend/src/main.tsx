@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, Session } from './types';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
 import './style.css';
 
@@ -51,6 +51,8 @@ function useRoute() {
 
 function SignIn({ onSession, notice }: { onSession: (session: Session) => void; notice: string }) {
   const [key, setKey] = useState(''); const [error, setError] = useState(notice); const [busy, setBusy] = useState(false);
+  const [github, setGithub] = useState(false);
+  useEffect(() => { api<{ github: boolean }>('/auth/providers').then(p => setGithub(p.github)).catch(() => setGithub(false)); }, []);
   async function submit(event: FormEvent) {
     event.preventDefault(); if (!key.trim() || busy) return;
     setBusy(true); setError(''); const supplied = key.trim(); setKey('');
@@ -58,7 +60,7 @@ function SignIn({ onSession, notice }: { onSession: (session: Session) => void; 
     catch (failure) { setError(failure instanceof ApiError && failure.status === 401 ? 'That access key was not recognized.' : (failure as Error).message); }
     finally { setBusy(false); }
   }
-  return <main className="login"><section className="login-story"><Brand/><div className="login-heading"><span className="eyebrow">THE DELIVERY CONSOLE</span><h1>Know what shipped.<br/><em>Understand why.</em></h1><p>A clear view of the release you want, the version serving traffic, and the evidence behind each decision.</p><div className="story-flow"><span><Icon name="git"/>Source</span><Icon name="arrow"/><span><Icon name="build"/>Build</span><Icon name="arrow"/><span><Icon name="shield"/>Observe</span></div></div><footer>Release visibility, grounded in evidence.<span className="small-square"/></footer></section><section className="login-form-panel"><div className="mobile-brand"><Brand/></div><div className="login-form"><span className="login-lock"><Icon name="key"/></span><h2>Welcome to your release lab</h2><p>Sign in to inspect your environment.</p><form onSubmit={submit}><label htmlFor="access-key">Access key</label><input id="access-key" type="password" name="access-key" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} placeholder="Enter your access key" required aria-describedby="key-help"/><p id="key-help" className="input-help">Use the key issued for your role. Your access stays permission-scoped.</p>{error && <div className="form-error" role="alert"><Icon name="info"/>{error}</div>}<button className="button primary sign-in" disabled={busy || !key.trim()}>{busy ? 'Signing in…' : 'Sign in'}<Icon name="arrow"/></button></form><div className="login-foot"><Icon name="lock"/><span>This portal does not save your access key.</span></div></div><span className="login-version">RELEASE LAB / LOCAL WORKSPACE</span></section></main>;
+  return <main className="login"><section className="login-story"><Brand/><div className="login-heading"><span className="eyebrow">THE DELIVERY CONSOLE</span><h1>Know what shipped.<br/><em>Understand why.</em></h1><p>A clear view of the release you want, the version serving traffic, and the evidence behind each decision.</p><div className="story-flow"><span><Icon name="git"/>Source</span><Icon name="arrow"/><span><Icon name="build"/>Build</span><Icon name="arrow"/><span><Icon name="shield"/>Observe</span></div></div><footer>Release visibility, grounded in evidence.<span className="small-square"/></footer></section><section className="login-form-panel"><div className="mobile-brand"><Brand/></div><div className="login-form"><span className="login-lock"><Icon name="key"/></span><h2>Welcome to your release lab</h2><p>Sign in to inspect your environment.</p>{github && <><a className="button github-sign-in" href="/auth/github/start"><Icon name="git"/>Sign in with GitHub</a><p className="input-help">Only GitHub accounts an administrator has allowed can sign in.</p></>}<details className="key-sign-in" open={!github}><summary>{github ? 'Use an access key instead' : 'Access key'}</summary><form onSubmit={submit}><label htmlFor="access-key">Access key</label><input id="access-key" type="password" name="access-key" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} placeholder="Enter your access key" required aria-describedby="key-help"/><p id="key-help" className="input-help">Use the key issued for your role. Your access stays permission-scoped.</p>{error && <div className="form-error" role="alert"><Icon name="info"/>{error}</div>}<button className="button primary sign-in" disabled={busy || !key.trim()}>{busy ? 'Signing in…' : 'Sign in'}<Icon name="arrow"/></button></form></details><div className="login-foot"><Icon name="lock"/><span>This portal does not save your access key.</span></div></div><span className="login-version">RELEASE LAB / LOCAL WORKSPACE</span></section></main>;
 }
 
 function ReleaseTable({ releases }: { releases: Release[] }) {
@@ -128,7 +130,9 @@ type FormState = { slug: string; display_name: string; repository_url: string; b
   replicas: string; cpu_millicores: string; memory_mib: string; check_path: string; max_error_percent: string; max_p95_ms: string;
   env: { name: string; value: string }[] };
 type FieldErrors = Record<string, string | string[] | undefined>;
-const canWrite = (session: Session) => session.role === 'developer' || session.role === 'admin';
+const sized = (url: string) => url + (url.includes('?') ? '&' : '?') + 's=64';
+// Anyone signed in with GitHub may create projects (and owns them); access keys need developer or admin.
+const canCreate = (session: Session) => Boolean(session.user) || session.role === 'developer' || session.role === 'admin';
 
 function writeHeaders(session: Session) { return { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf_token }; }
 
@@ -236,13 +240,13 @@ function ProjectList({ session, onExpired }: { session: Session; onExpired: (mes
   const shown = (projects || []).filter(p => (archived || p.state === 'active') && `${p.slug} ${p.display_name} ${p.repository_url || ''}`.toLowerCase().includes(search.toLowerCase()));
   return <>
     <div className="page-heading"><div><span className="eyebrow">ONBOARDING</span><h1>Projects</h1><p>Applications registered for delivery and their runtime settings.</p></div>
-      {canWrite(session) && <a className="button primary" href="#/projects/new"><Icon name="plus"/>New project</a>}</div>
+      {canCreate(session) && <a className="button primary" href="#/projects/new"><Icon name="plus"/>New project</a>}</div>
     <div className="notice"><Icon name="info"/><div><strong>Settings only for now</strong><p>Saving a project records its configuration. Fetching source, building and deploying it are not connected yet.</p></div></div>
     {error ? <section className="section-panel"><Empty title="Projects are unavailable">{error}</Empty></section> : !projects ? <div className="skeleton" aria-label="Loading projects"><span/><span/><span/></div> :
     <section className="section-panel">
       <div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search projects" placeholder="Search name or repository…" value={search} onChange={event => setSearch(event.target.value)}/></label>
         <label className="toggle"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)}/>Show archived</label></div>
-      {!shown.length ? <Empty title={projects.length ? 'No matching projects' : 'No projects yet'}>{projects.length ? 'Try another search or show archived projects.' : canWrite(session) ? 'Create the first project to register an application.' : 'A developer or admin can register the first project.'}</Empty> :
+      {!shown.length ? <Empty title={projects.length ? 'No matching projects' : 'No projects yet'}>{projects.length ? 'Try another search or show archived projects.' : canCreate(session) ? 'Create the first project to register an application.' : 'A developer or admin can register the first project.'}</Empty> :
       <div className="table-scroll"><table><thead><tr><th>Project</th><th>State</th><th>Source</th><th>Runtime</th><th>Version</th><th>Updated</th><th><span className="sr-only">Details</span></th></tr></thead>
         <tbody>{shown.map(p => <tr key={p.slug}>
           <td><a className="release-link" href={`#/projects/${p.slug}`}><strong>{p.display_name}</strong><span>{p.slug}</span></a></td>
@@ -264,12 +268,12 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     setError('');
     try {
       const loaded = await api<Project>(`/projects/${encodeURIComponent(slug)}`); setProject(loaded);
-      if (session.role === 'admin') setHistory(await api<ProjectAudit[]>(`/projects/${encodeURIComponent(slug)}/audit`));
+      if (loaded.access?.can_own) setHistory(await api<ProjectAudit[]>(`/projects/${encodeURIComponent(slug)}/audit`));
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message);
       else setError(failure instanceof ApiError && (failure.status === 404 || failure.status === 422) ? 'This project does not exist.' : (failure as Error).message);
     }
-  }, [slug, session.role, onExpired]);
+  }, [slug, onExpired]);
   useEffect(() => { void load(); }, [load]);
   async function archive() {
     if (!project || confirm !== project.slug || archiving) return;
@@ -293,7 +297,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
   ];
   return <>{back}
     <div className="page-heading"><div><span className="eyebrow">PROJECT · v{project.version}</span><h1>{project.display_name} <Badge value={project.state}/></h1><p><code>{project.slug}</code></p></div>
-      {canWrite(session) && active && !editing && <button className="button secondary" onClick={() => setEditing(true)}><Icon name="edit"/>Edit settings</button>}</div>
+      {project.access?.can_develop && active && !editing && <button className="button secondary" onClick={() => setEditing(true)}><Icon name="edit"/>Edit settings</button>}</div>
     {!active && <div className="notice"><Icon name="lock"/><div><strong>Archived</strong><p>Archived projects are read-only. The name stays reserved so history remains unambiguous.</p></div></div>}
     {editing ? <section className="section-panel"><div className="section-heading"><div><h2>Edit settings</h2><p>Only changed fields are sent. If someone else saved in the meantime, you will be asked to reload.</p></div></div>
       <ProjectEditor session={session} project={project} onExpired={onExpired} onCancel={() => { setEditing(false); void load(); }}
@@ -308,12 +312,13 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     </div>}
     {!editing && <DeploymentsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
     {!editing && <BuildsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
-    {session.role === 'admin' && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Admin only.</p></div></div>
+    {!editing && <MembersPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
+    {project.access?.can_own && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Owners only.</p></div></div>
       <div className="audit-list">{history.map(entry => <article key={entry.id} className="audit-entry"><time>{date(entry.created_at)}</time><div>
         <strong>{entry.action === 'project_created' ? 'Created' : entry.action === 'project_archived' ? 'Archived' : 'Updated'} · v{entry.version}</strong> <span className="subtle">{entry.actor}</span>
         {entry.data.changes && <ul className="change-list">{Object.entries(entry.data.changes).map(([field, change]) => <li key={field}><code>{field}</code>: {JSON.stringify(change.from)} → {JSON.stringify(change.to)}</li>)}</ul>}
       </div></article>)}</div></section>}
-    {session.role === 'admin' && active && !editing && <section className="section-panel danger-zone"><div className="section-heading"><div><h2>Archive project</h2><p>Hides the project and makes it read-only. This cannot be undone from the portal.</p></div></div>
+    {project.access?.can_own && active && !editing && <section className="section-panel danger-zone"><div className="section-heading"><div><h2>Archive project</h2><p>Hides the project and makes it read-only. This cannot be undone from the portal.</p></div></div>
       <div className="danger-body"><label htmlFor="archive-confirm">Type <code>{project.slug}</code> to confirm</label>
         <div className="danger-row"><input id="archive-confirm" value={confirm} onChange={event => setConfirm(event.target.value)} autoComplete="off" spellCheck={false}/>
           <button className="button danger" disabled={confirm !== project.slug || archiving} onClick={() => void archive()}>{archiving ? 'Archiving…' : 'Archive project'}</button></div>
@@ -344,14 +349,15 @@ function BuildsPanel({ session, project, onExpired, onToast }: { session: Sessio
     } finally { setStarting(false); }
   }
   const noSource = !project.repository_url;
-  const canBuild = canWrite(session) && project.state === 'active' && !noSource && !running;
+  const develop = Boolean(project.access?.can_develop);
+  const canBuild = develop && project.state === 'active' && !noSource && !running;
   return <section className="section-panel">
     <div className="section-heading"><div><h2>Builds</h2><p>Fetch the configured branch, build its Dockerfile into an image, and scan it.</p></div>
-      {canWrite(session) && project.state === 'active' && <button className="button primary" disabled={!canBuild || starting} onClick={() => void start()}
+      {develop && project.state === 'active' && <button className="button primary" disabled={!canBuild || starting} onClick={() => void start()}
         title={noSource ? 'Set a Git repository and branch first' : running ? `Build #${running.number} is still running` : 'Start a build'}><Icon name="build"/>{starting ? 'Starting…' : 'Build now'}</button>}</div>
     {noSource && <div className="notice inset"><Icon name="info"/><div><strong>No source configured</strong><p>Edit settings and add a Git repository and branch to build this project.</p></div></div>}
     {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
-    {!builds ? <div className="skeleton" aria-label="Loading builds"><span/></div> : !builds.length ? <Empty title="No builds yet">{noSource ? 'Add a source to start building.' : canWrite(session) ? 'Use Build now to fetch and build the configured branch.' : 'A developer can start the first build.'}</Empty> :
+    {!builds ? <div className="skeleton" aria-label="Loading builds"><span/></div> : !builds.length ? <Empty title="No builds yet">{noSource ? 'Add a source to start building.' : develop ? 'Use Build now to fetch and build the configured branch.' : 'A developer can start the first build.'}</Empty> :
     <div className="table-scroll"><table><thead><tr><th>Build</th><th>State</th><th>Commit</th><th>Image</th><th>Requested</th><th>Duration</th><th><span className="sr-only">Details</span></th></tr></thead>
       <tbody>{builds.map(build => <tr key={build.id}>
         <td><a className="release-link" href={`#/projects/${project.slug}/builds/${build.number}`}><strong>#{build.number}</strong><span>{build.branch}</span></a></td>
@@ -368,7 +374,8 @@ function BuildsPanel({ session, project, onExpired, onToast }: { session: Sessio
 function BuildDetail({ session, slug, number, onExpired, onToast }: { session: Session; slug: string; number: number; onExpired: (message: string) => void; onToast: (message: string) => void }) {
   const [build, setBuild] = useState<ProjectBuild | null>(null); const [lines, setLines] = useState<BuildLog['lines']>([]);
   const [error, setError] = useState(''); const [follow, setFollow] = useState(true); const [cancelling, setCancelling] = useState(false);
-  const after = useRef(0); const logBox = useRef<HTMLDivElement>(null);
+  const after = useRef(0); const logBox = useRef<HTMLDivElement>(null); const [develop, setDevelop] = useState(false);
+  useEffect(() => { api<Project>(`/projects/${encodeURIComponent(slug)}`).then(p => setDevelop(Boolean(p.access?.can_develop) && p.state === 'active')).catch(() => setDevelop(false)); }, [slug]);
   const base = `/projects/${encodeURIComponent(slug)}/builds/${number}`;
   const poll = useCallback(async () => {
     try {
@@ -401,7 +408,7 @@ function BuildDetail({ session, slug, number, onExpired, onToast }: { session: S
   return <>{back}
     <div className="page-heading"><div><span className="eyebrow">BUILD · {slug}</span><h1>Build #{build.number} <Badge value={build.state}/></h1>
       <p>{build.branch} · requested {date(build.requested_at)} by {build.requested_by.split(':').slice(0, 2).join(':')} · {duration(build.started_at, build.finished_at)}</p></div>
-      {canWrite(session) && active && <button className="button secondary" disabled={cancelling || build.cancel_requested} onClick={() => void cancel()}>{build.cancel_requested ? 'Stopping…' : cancelling ? 'Cancelling…' : 'Cancel build'}</button>}</div>
+      {develop && active && <button className="button secondary" disabled={cancelling || build.cancel_requested} onClick={() => void cancel()}>{build.cancel_requested ? 'Stopping…' : cancelling ? 'Cancelling…' : 'Cancel build'}</button>}</div>
     {error && <div className="form-error" role="alert"><Icon name="info"/><span>{error}</span></div>}
     <ol className="build-steps" aria-label="Build progress">{buildSteps(build).map(({ step, status }) =>
       <li key={step} className={`step ${status}`}><span className="step-dot" aria-hidden="true">{status === 'done' ? <Icon name="check"/> : status === 'failed' ? '!' : ''}</span>
@@ -409,7 +416,7 @@ function BuildDetail({ session, slug, number, onExpired, onToast }: { session: S
     {build.state === 'failed' && <div className="failure-card" role="alert"><Icon name="info"/><div><strong>Failed while {label(build.failure_stage || '').toLowerCase()}</strong><p>{build.failure_reason}</p></div></div>}
     {build.state === 'cancelled' && <div className="notice"><Icon name="info"/><div><strong>Cancelled</strong><p>This build was stopped before it finished. Start a new build when ready.</p></div></div>}
     {build.state === 'succeeded' && <div className="success-card"><Icon name="check"/><div><strong>Image built{build.scan ? ' and scanned' : ''}</strong><p>{build.image?.includes('@sha256:') ? 'This image is pinned by its registry digest and can be deployed.' : 'This image was not pushed to a registry, so it cannot be deployed. Configure the builder with a registry and push.'}</p></div>
-      {canWrite(session) && build.image?.includes('@sha256:') && <DeployButton session={session} slug={slug} build={build.number} onExpired={onExpired} onToast={onToast} onError={setError}/>}</div>}
+      {develop && build.image?.includes('@sha256:') && <DeployButton session={session} slug={slug} build={build.number} onExpired={onExpired} onToast={onToast} onError={setError}/>}</div>}
     <div className="detail-grid">
       <section className="section-panel"><div className="section-heading"><h2>Source and image</h2><Icon name="git"/></div>
         <dl className="identity-list">{([['Repository', build.repository_url], ['Branch', build.branch], ['Commit', build.source_commit], ['Image', build.image], ['Image digest', build.image_digest]] as [string, string | null][]).map(([term, value]) =>
@@ -458,7 +465,7 @@ function DeploymentsPanel({ session, project, onExpired, onToast }: { session: S
   const running = items?.find(isActiveDeploy);
   useEffect(() => { if (!running) return; const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [running, load]);
   const live = items?.find(item => item.state === 'live');
-  const write = canWrite(session) && project.state === 'active' && !running;
+  const write = Boolean(project.access?.can_develop) && project.state === 'active' && !running;
   return <section className="section-panel">
     <div className="section-heading"><div><h2>Deployments</h2><p>Each project runs in its own namespace. A failed update is rolled back to the live version automatically.</p></div></div>
     {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
@@ -553,10 +560,54 @@ function DeploymentDetail({ session, slug, number, onExpired }: { session: Sessi
   </>;
 }
 
+
+function MembersPanel({ session, project, onExpired, onToast, onChanged }: { session: Session; project: Project; onExpired: (message: string) => void; onToast: (message: string) => void; onChanged?: () => void }) {
+  const [members, setMembers] = useState<ProjectMember[] | null>(null); const [error, setError] = useState('');
+  const [login, setLogin] = useState(''); const [role, setRole] = useState<ProjectMember['role']>('developer'); const [busy, setBusy] = useState(false);
+  const owner = Boolean(project.access?.can_own) && project.state === 'active';
+  const base = `/projects/${encodeURIComponent(project.slug)}/members`;
+  const load = useCallback(async () => {
+    try { setMembers(await api<ProjectMember[]>(base)); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message); }
+  }, [base, onExpired]);
+  useEffect(() => { void load(); }, [load]);
+  async function change(method: string, path: string, body?: unknown, done?: string) {
+    setBusy(true); setError('');
+    try { await api(path, { method, headers: writeHeaders(session), body: body ? JSON.stringify(body) : undefined }); if (done) onToast(done); await load(); onChanged?.(); return true; }
+    catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message);
+      else setError(failure instanceof ApiError && failure.status === 422 ? 'Enter a valid GitHub login.' : (failure as Error).message);
+      return false;
+    } finally { setBusy(false); }
+  }
+  async function add(event: FormEvent) {
+    event.preventDefault(); const name = login.trim().replace(/^@/, '');
+    if (name && await change('POST', base, { login: name, role }, `${name} added as ${role}`)) setLogin('');
+  }
+  const me = session.user?.login.toLowerCase();
+  return <section className="section-panel">
+    <div className="section-heading"><div><h2>Members</h2><p>Owners manage members and can archive. Developers edit, build and deploy. Viewers can only look.</p></div></div>
+    {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
+    {!members ? <div className="skeleton" aria-label="Loading members"><span/></div> : members.length ? <ul className="member-list">{members.map(m =>
+      <li key={m.login}>{m.avatar_url ? <img className="member-avatar" src={sized(m.avatar_url)} alt=""/> : <span className="member-avatar placeholder" aria-hidden="true">{m.login.slice(0, 1).toUpperCase()}</span>}
+        <div className="member-name"><strong>{m.name || m.login}</strong><span className="subtle">@{m.login}{m.login.toLowerCase() === me ? ' · you' : ''}</span></div>
+        {owner ? <select aria-label={`Role for ${m.login}`} value={m.role} disabled={busy} onChange={event => void change('PATCH', `${base}/${m.login}`, { role: event.target.value }, `${m.login} is now ${event.target.value}`)}>
+            <option value="owner">Owner</option><option value="developer">Developer</option><option value="viewer">Viewer</option></select>
+          : <Badge value={m.role === 'owner' ? 'succeeded' : 'muted'}>{m.role}</Badge>}
+        {owner && <button className="icon-button" disabled={busy} aria-label={`Remove ${m.login}`} title="Remove from project" onClick={() => void change('POST', `${base}/${m.login}/remove`, undefined, `${m.login} removed`)}><Icon name="close"/></button>}
+      </li>)}</ul> : <Empty title="No members">{session.user ? 'Only platform admins and access keys can see this project.' : 'This project was created with an access key; add people by their GitHub login.'}</Empty>}
+    {owner && <form className="member-add" onSubmit={add}>
+      <input aria-label="GitHub login to add" placeholder="GitHub login, e.g. octocat" value={login} onChange={event => setLogin(event.target.value)} spellCheck={false} autoComplete="off" maxLength={40}/>
+      <select aria-label="Role for the new member" value={role} onChange={event => setRole(event.target.value as ProjectMember['role'])}><option value="developer">Developer</option><option value="viewer">Viewer</option><option value="owner">Owner</option></select>
+      <button className="button primary" disabled={busy || !login.trim()}><Icon name="plus"/>Add member</button>
+      <p className="field-help">People must have signed in once with GitHub before they can be added.</p></form>}
+  </section>;
+}
+
 function ProjectsView({ session, route, onExpired, onToast }: { session: Session; route: string; onExpired: (message: string) => void; onToast: (message: string) => void }) {
   const rest = route.slice('/projects'.length).replace(/^\//, '');
   if (rest === 'new') {
-    if (!canWrite(session)) return <section className="section-panel"><div className="permission-empty"><Icon name="lock"/><h2>Developer access required</h2><p>Your role can view projects. Creating one requires a developer or admin session.</p><a className="text-link" href="#/projects">Back to projects <Icon name="arrow"/></a></div></section>;
+    if (!canCreate(session)) return <section className="section-panel"><div className="permission-empty"><Icon name="lock"/><h2>Developer access required</h2><p>Your role can view projects. Creating one requires a developer or admin session.</p><a className="text-link" href="#/projects">Back to projects <Icon name="arrow"/></a></div></section>;
     return <><a href="#/projects" className="back-link"><Icon name="back"/>All projects</a>
       <div className="page-heading"><div><span className="eyebrow">ONBOARDING</span><h1>New project</h1><p>Register an application. Defaults suit a small web service.</p></div></div>
       <section className="section-panel"><ProjectEditor session={session} onExpired={onExpired} onCancel={() => { window.location.hash = '/projects'; }}
@@ -620,7 +671,7 @@ function App() {
   const selected = detailId ? data?.releases.find(r => r.id === detailId) : null;
   const navigation = [['overview', 'Environment', 'grid', '/'], ['projects', 'Projects', 'folder', '/projects'], ['releases', 'Releases', 'releases', '/releases'], ['builds', 'Builds & artifacts', 'build', '/builds'], ['recoveries', 'Recovery history', 'shield', '/recoveries'], ['monitoring', 'Monitoring', 'grid', '/monitoring'], ['audit', 'Audit trail', 'audit', '/audit']];
   return <div className="app-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a><aside className="sidebar"><a href="#/" className="brand-link" aria-label="Release Lab overview"><Brand/></a><div className="workspace"><span className="workspace-icon">RL</span><div><strong>Release workspace</strong><span>Local environment</span></div><span className="workspace-square"/></div><span className="nav-label">WORKSPACE</span><nav aria-label="Workspace navigation">{navigation.map(([key, title, icon, path]) => <a key={key} href={'#' + path} className={view === key ? 'active' : ''} aria-label={title} aria-current={view === key ? 'page' : undefined}><Icon name={icon}/><span>{title}</span>{key === 'audit' && session.role !== 'admin' && <Icon name="lock" className="nav-lock"/>}</a>)}</nav><div className="sidebar-bottom"><span className="sidebar-info"><Icon name="shield"/><span>Evidence-led delivery<br/><small>Observe. Inspect. Understand.</small></span></span><div className="sidebar-version"><span className="dot"/>LOCAL RELEASE LAB</div></div></aside>
-    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{data?.environment.project || 'Environment'}</strong></div><div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.role === 'read' ? 'Read access' : session.role === 'admin' ? 'Admin access' : 'Developer access'}</span><span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span><button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header><main id="main-content" className="main-content" tabIndex={-1}><div className="utility-row"><span><span className={`dot ${error ? 'offline-dot' : ''}`}/>{error ? 'Refresh unavailable' : busy ? 'Refreshing records…' : data ? `Loaded ${relative(data.loadedAt)}` : 'Loading records…'}</span><button className="button refresh-button" disabled={busy} onClick={() => void refresh()}><Icon name="refresh" className={busy ? 'spinning' : ''}/>{busy ? 'Refreshing' : 'Refresh'}</button></div>{logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}{error && <div className="notice error-notice" role="alert"><Icon name="info"/><div><strong>Unable to refresh records</strong><p>{error}{data ? ` Last loaded ${date(data.loadedAt)}.` : ''}</p></div></div>}{view === 'projects' ? <ProjectsView session={session} route={route} onExpired={onExpired} onToast={onToast}/> : !data ? (error ? <Empty title="Records are unavailable">Check the API service, then use Refresh to retry.</Empty> : <div className="skeleton" aria-label="Loading environment"><span/><span/><span/></div>) : detailId ? selected ? <Details release={selected} onCopy={copy}/> : <Empty title="Release not in this view"><a className="text-link" href="#/releases">Back to the latest releases</a></Empty> : view === 'releases' ? <Releases releases={data.releases}/> : view === 'builds' ? <BuildHistory builds={data.builds} releases={data.releases}/> : view === 'recoveries' ? <Recoveries entries={data.recoveries} onCopy={copy}/> : view === 'monitoring' ? <MonitoringView data={data}/> : view === 'audit' ? <AuditTrail entries={data.audit} allowed={data.auditAllowed}/> : <Overview data={data} disconnected={Boolean(error)} onCopy={copy}/>}</main><footer className="app-footer"><span>Release Lab</span><span>Recorded evidence · Controller-owned delivery</span></footer></div>{toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
+    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{data?.environment.project || 'Environment'}</strong></div><div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.user ? (session.user.admin ? 'Platform admin' : 'Member') : session.role === 'read' ? 'Read access' : session.role === 'admin' ? 'Admin access' : 'Developer access'}</span>{session.user ? <span className="person" title={session.user.name || session.user.login}>{session.user.avatar_url ? <img className="avatar-img" src={sized(session.user.avatar_url)} alt=""/> : <span className="avatar">{session.user.login.slice(0, 2).toUpperCase()}</span>}<span className="person-login">@{session.user.login}</span></span> : <span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span>}<button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header><main id="main-content" className="main-content" tabIndex={-1}><div className="utility-row"><span><span className={`dot ${error ? 'offline-dot' : ''}`}/>{error ? 'Refresh unavailable' : busy ? 'Refreshing records…' : data ? `Loaded ${relative(data.loadedAt)}` : 'Loading records…'}</span><button className="button refresh-button" disabled={busy} onClick={() => void refresh()}><Icon name="refresh" className={busy ? 'spinning' : ''}/>{busy ? 'Refreshing' : 'Refresh'}</button></div>{logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}{error && <div className="notice error-notice" role="alert"><Icon name="info"/><div><strong>Unable to refresh records</strong><p>{error}{data ? ` Last loaded ${date(data.loadedAt)}.` : ''}</p></div></div>}{view === 'projects' ? <ProjectsView session={session} route={route} onExpired={onExpired} onToast={onToast}/> : !data ? (error ? <Empty title="Records are unavailable">Check the API service, then use Refresh to retry.</Empty> : <div className="skeleton" aria-label="Loading environment"><span/><span/><span/></div>) : detailId ? selected ? <Details release={selected} onCopy={copy}/> : <Empty title="Release not in this view"><a className="text-link" href="#/releases">Back to the latest releases</a></Empty> : view === 'releases' ? <Releases releases={data.releases}/> : view === 'builds' ? <BuildHistory builds={data.builds} releases={data.releases}/> : view === 'recoveries' ? <Recoveries entries={data.recoveries} onCopy={copy}/> : view === 'monitoring' ? <MonitoringView data={data}/> : view === 'audit' ? <AuditTrail entries={data.audit} allowed={data.auditAllowed}/> : <Overview data={data} disconnected={Boolean(error)} onCopy={copy}/>}</main><footer className="app-footer"><span>Release Lab</span><span>Recorded evidence · Controller-owned delivery</span></footer></div>{toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);

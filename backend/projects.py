@@ -16,7 +16,7 @@ class ProjectNotFound(LookupError):
 
 class ProjectService:
     def __init__(self, service):
-        self.db, self.t = service.db, service.t
+        self.service, self.db, self.t = service, service.db, service.t
 
     def _row(self, conn, slug, lock=False):
         table = self.t('project_settings')
@@ -30,9 +30,12 @@ class ProjectService:
         conn.execute(self.t('project_audit').insert().values(project=slug, action=action, version=version,
                                                              actor=actor, data=data))
 
-    def list(self, include_archived=False, limit=100):
+    def list(self, include_archived=False, limit=100, only=None):
+        """only: None for every project, or the set of slugs the caller may see."""
         table = self.t('project_settings')
         query = select(table).order_by(table.c.slug).limit(limit)
+        if only is not None:
+            query = query.where(table.c.slug.in_(sorted(only)))
         if not include_archived:
             query = query.where(table.c.state == 'active')
         with self.db.engine.connect() as conn:
@@ -42,7 +45,7 @@ class ProjectService:
         with self.db.engine.connect() as conn:
             return self._row(conn, slug)
 
-    def create(self, request, actor):
+    def create(self, request, actor, owner=None):
         values = request.model_dump(include={'slug', *FIELDS})
         with self.db.engine.begin() as conn:
             # The projects row may pre-exist only for the legacy lab project, which is reserved by the contract.
@@ -53,6 +56,8 @@ class ProjectService:
             conn.execute(self.t('project_settings').insert().values(**values, version=1, state='active',
                                                                     created_by=actor, updated_by=actor))
             self._log(conn, request.slug, 'project_created', 1, actor, {'settings': values})
+            if owner is not None:
+                owner(conn, request.slug)
             return self._row(conn, request.slug)
 
     def update(self, slug, request, actor):

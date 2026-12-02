@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
-                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest)
+                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
@@ -21,6 +21,8 @@ from backend.browser import browser_identity, key_role, mount_browser
 from backend.projects import ProjectNotFound, ProjectService
 from backend.builds import BuildNotFound, BuildService
 from backend.deployments import DeploymentNotFound, DeploymentService
+from backend.accounts import AccountService, Identity
+from backend.github_auth import mount_github
 
 
 def content_hash(payload):
@@ -29,7 +31,7 @@ def content_hash(payload):
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def create_app(settings=None):
+def create_app(settings=None, github_transport=None):
     settings = settings or load_settings()
 
     @asynccontextmanager
@@ -44,34 +46,54 @@ def create_app(settings=None):
     app = FastAPI(title='Release Lab State API', version='0.1.0', lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     key_header = APIKeyHeader(name='X-API-Key', auto_error=False)
-    sessions = mount_browser(app, settings)
+    admins = {x.lower() for x in (settings.github or {}).get('admins', [])}
+    allowed_logins = {x.lower() for x in (settings.github or {}).get('allowed_logins', [])}
 
-    def authorize(*allowed):
-        def dependency(request: Request, token=Depends(key_header)):
-            channel = 'api'
-            if token is not None:
-                if not token or len(token) > 1024:
-                    raise HTTPException(401, 'API key required')
-                digest = hashlib.sha256(token.encode()).hexdigest()
-                role = key_role(settings, digest)
-            else:
-                session, role = browser_identity(request, sessions, settings,
-                    mutation=request.method not in ('GET', 'HEAD', 'OPTIONS'))
-                digest, channel = session.key_hash, 'browser'
+    def user_lookup(user_id):
+        """A person keeps access only while their account exists and their login is still allowed."""
+        user = AccountService(app.state.service).user(user_id)
+        if not user or user['login'].lower() not in allowed_logins:
+            return None
+        return {'user': user, 'role': 'admin' if user['login'].lower() in admins else 'member'}
+
+    sessions = mount_browser(app, settings, user_lookup)
+
+    def identify(request: Request, token=Depends(key_header)):
+        if token is not None:
+            if not token or len(token) > 1024:
+                raise HTTPException(401, 'API key required')
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            role = key_role(settings, digest)
             if role is None:
                 raise HTTPException(401, 'Invalid API key')
-            if role not in allowed:
+            return Identity(role, 'api:' + role + ':' + digest[:12])
+        session, role = browser_identity(request, sessions, settings, user_lookup=user_lookup,
+                                         mutation=request.method not in ('GET', 'HEAD', 'OPTIONS'))
+        if role is None:
+            raise HTTPException(401, 'Your access is no longer available')
+        if session.user_id:
+            user = request.state.person['user']
+            return Identity(role, 'user:' + user['login'], session.user_id, user['login'])
+        return Identity(role, 'browser:' + role + ':' + session.key_hash[:12])
+
+    def authorize(*allowed, full=False):
+        def dependency(ident=Depends(identify)):
+            if ident.role not in allowed:
                 raise HTTPException(403, 'Role cannot perform this action')
-            return channel + ':' + role + ':' + digest[:12]
+            return ident if full else ident.actor
         return dependency
 
-    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder', 'deployer')
+    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder', 'deployer', 'member')
+    # Project routes: anyone who may read gets an Identity; the project role decides the rest.
+    person = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder', 'deployer', 'member', full=True)
     write = authorize('developer', 'admin')
     admin = authorize('admin')
     recover = authorize('admin', 'recovery')
     notify = authorize('admin', 'notifier')
     builder = authorize('builder')
     deployer = authorize('deployer')
+
+    mount_github(app, settings, sessions, github_transport)
 
     from backend.monitoring import MonitoringService
 
@@ -134,78 +156,130 @@ def create_app(settings=None):
     async def project_not_found(request, exc):
         return JSONResponse(status_code=404, content={'detail': 'Project not found'})
 
-    @app.get('/projects', dependencies=[Depends(read)])
-    def projects(request: Request, include_archived: bool = False, limit: int = Query(100, ge=1, le=100)):
-        return ProjectService(request.app.state.service).list(include_archived, limit)
+    def accounts(request):
+        return AccountService(request.app.state.service)
+
+    def allowed(request, ident, slug, need):
+        """Runs in a worker thread: checks the caller's project role before touching the project."""
+        return accounts(request).require(ident, slug, need)
+
+    @app.get('/projects')
+    def projects(request: Request, include_archived: bool = False, limit: int = Query(100, ge=1, le=100), ident=Depends(person)):
+        service = request.app.state.service
+        with service.db.engine.connect() as conn:
+            only = accounts(request).visible_projects(conn, ident)
+        return ProjectService(service).list(include_archived, limit, only)
 
     @app.post('/projects', status_code=201)
-    async def create_project(request: Request, actor=Depends(write)):
+    async def create_project(request: Request, ident=Depends(person)):
+        if not accounts(request).can_create_projects(ident):
+            raise HTTPException(403, 'Your role cannot create projects')
         envelope = parse(await body(request), ProjectCreate)
-        return await run_in_threadpool(ProjectService(request.app.state.service).create, envelope, actor)
+        owner = (lambda conn, slug: accounts(request).add_owner(conn, slug, ident)) if ident.is_user else None
+        return await run_in_threadpool(ProjectService(request.app.state.service).create, envelope, ident.actor, owner)
 
-    @app.get('/projects/{slug}', dependencies=[Depends(read)])
-    def project(request: Request, slug: ProjectSlug):
-        return ProjectService(request.app.state.service).get(slug)
+    @app.get('/projects/{slug}')
+    def project(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        level = allowed(request, ident, slug, 'view')
+        return {**ProjectService(request.app.state.service).get(slug), 'access': accounts(request).describe(level)}
 
     @app.patch('/projects/{slug}')
-    async def update_project(slug: ProjectSlug, request: Request, actor=Depends(write)):
+    async def update_project(slug: ProjectSlug, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'develop')
         envelope = parse(await body(request), ProjectUpdate)
-        return await run_in_threadpool(ProjectService(request.app.state.service).update, slug, envelope, actor)
+        return await run_in_threadpool(ProjectService(request.app.state.service).update, slug, envelope, ident.actor)
 
     @app.post('/projects/{slug}/archive')
-    async def archive_project(slug: ProjectSlug, request: Request, actor=Depends(admin)):
+    async def archive_project(slug: ProjectSlug, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'own')
         envelope = parse(await body(request), ProjectArchive)
-        return await run_in_threadpool(ProjectService(request.app.state.service).archive, slug, envelope, actor)
+        return await run_in_threadpool(ProjectService(request.app.state.service).archive, slug, envelope, ident.actor)
 
-    @app.get('/projects/{slug}/audit', dependencies=[Depends(admin)])
-    def project_audit(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+    @app.get('/projects/{slug}/audit')
+    def project_audit(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100), ident=Depends(person)):
+        allowed(request, ident, slug, 'own')
         return ProjectService(request.app.state.service).audit(slug, limit)
+
+    @app.get('/projects/{slug}/members')
+    def project_members(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
+        return accounts(request).members(slug)
+
+    @app.post('/projects/{slug}/members', status_code=201)
+    async def add_member(slug: ProjectSlug, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'own')
+        envelope = parse(await body(request), MemberAdd)
+        return await run_in_threadpool(accounts(request).set_member, slug, envelope.login, envelope.role, ident, adding=True)
+
+    @app.patch('/projects/{slug}/members/{login}')
+    async def change_member(slug: ProjectSlug, login: GitHubLogin, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'own')
+        envelope = parse(await body(request), MemberUpdate)
+        return await run_in_threadpool(accounts(request).set_member, slug, login, envelope.role, ident, adding=False)
+
+    @app.post('/projects/{slug}/members/{login}/remove')
+    def remove_member(slug: ProjectSlug, login: GitHubLogin, request: Request, ident=Depends(person)):
+        allowed(request, ident, slug, 'own')
+        return accounts(request).remove_member(slug, login, ident)
+
+    @app.get('/users', dependencies=[Depends(admin)])
+    def users(request: Request):
+        return [{k: u[k] for k in ('login', 'name', 'avatar_url', 'created_at', 'last_login_at')} for u in accounts(request).list_users()]
 
     @app.exception_handler(BuildNotFound)
     async def build_not_found(request, exc):
         return JSONResponse(status_code=404, content={'detail': 'Build not found'})
 
     @app.post('/projects/{slug}/builds', status_code=201)
-    def request_build(request: Request, slug: ProjectSlug, actor=Depends(write)):
-        return BuildService(request.app.state.service).request(slug, actor)
+    def request_build(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'develop')
+        return BuildService(request.app.state.service).request(slug, ident.actor)
 
-    @app.get('/projects/{slug}/builds', dependencies=[Depends(read)])
-    def project_builds(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+    @app.get('/projects/{slug}/builds')
+    def project_builds(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return BuildService(request.app.state.service).list(slug, limit)
 
-    @app.get('/projects/{slug}/builds/{number}', dependencies=[Depends(read)])
-    def project_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1)):
+    @app.get('/projects/{slug}/builds/{number}')
+    def project_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return BuildService(request.app.state.service).get(slug, number)
 
-    @app.get('/projects/{slug}/builds/{number}/logs', dependencies=[Depends(read)])
+    @app.get('/projects/{slug}/builds/{number}/logs')
     def project_build_logs(request: Request, slug: ProjectSlug, number: int = Path(ge=1),
-                           after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000)):
+                           after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return BuildService(request.app.state.service).logs(slug, number, after, limit)
 
     @app.post('/projects/{slug}/builds/{number}/cancel')
-    def cancel_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1), actor=Depends(write)):
-        return BuildService(request.app.state.service).cancel(slug, number, actor)
+    def cancel_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1), ident=Depends(person)):
+        allowed(request, ident, slug, 'develop')
+        return BuildService(request.app.state.service).cancel(slug, number, ident.actor)
 
     @app.exception_handler(DeploymentNotFound)
     async def deployment_not_found(request, exc):
         return JSONResponse(status_code=404, content={'detail': 'Deployment not found'})
 
     @app.post('/projects/{slug}/deployments', status_code=201)
-    async def request_deployment(request: Request, slug: ProjectSlug, actor=Depends(write)):
+    async def request_deployment(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'develop')
         envelope = parse(await body(request), DeployRequest)
-        return await run_in_threadpool(DeploymentService(request.app.state.service).request, slug, envelope.build, actor)
+        return await run_in_threadpool(DeploymentService(request.app.state.service).request, slug, envelope.build, ident.actor)
 
-    @app.get('/projects/{slug}/deployments', dependencies=[Depends(read)])
-    def project_deployments(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+    @app.get('/projects/{slug}/deployments')
+    def project_deployments(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return DeploymentService(request.app.state.service).list(slug, limit)
 
-    @app.get('/projects/{slug}/deployments/{number}', dependencies=[Depends(read)])
-    def project_deployment(request: Request, slug: ProjectSlug, number: int = Path(ge=1)):
+    @app.get('/projects/{slug}/deployments/{number}')
+    def project_deployment(request: Request, slug: ProjectSlug, number: int = Path(ge=1), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return DeploymentService(request.app.state.service).get(slug, number)
 
-    @app.get('/projects/{slug}/deployments/{number}/logs', dependencies=[Depends(read)])
+    @app.get('/projects/{slug}/deployments/{number}/logs')
     def project_deployment_logs(request: Request, slug: ProjectSlug, number: int = Path(ge=1),
-                                after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000)):
+                                after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000), ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
         return DeploymentService(request.app.state.service).logs(slug, number, after, limit)
 
     @app.post('/deployer/claim')

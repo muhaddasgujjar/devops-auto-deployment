@@ -13,8 +13,10 @@ TABLES = ('projects', 'environments', 'builds', 'artifacts', 'releases', 'analys
           'observations', 'incoming_events', 'audit', 'alembic_version', 'recoveries', 'health_windows', 'recovery_events',
           'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events',
           'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
-          'project_deployments', 'project_deployment_logs')
+          'project_deployments', 'project_deployment_logs', 'users', 'project_members')
 UPDATES = {
+    'users': ('login', 'name', 'avatar_url', 'last_login_at'),
+    'project_members': ('role', 'added_by', 'added_at', 'updated_at', 'removed_at'),
     'project_deployments': ('state', 'manifest_sha256', 'diagnosis', 'failure_stage', 'failure_reason', 'deployer', 'lease_id',
                             'lease_until', 'started_at', 'finished_at', 'live_at', 'log_lines', 'url', 'checks'),
     'project_builds': ('state', 'source_commit', 'image', 'image_digest', 'scan', 'failure_stage', 'failure_reason',

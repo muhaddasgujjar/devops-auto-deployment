@@ -24,6 +24,7 @@ class BrowserSession:
     expires_mono: float
     last_wall: float
     last_mono: float
+    user_id: str | None = None   # set for people signed in with GitHub; key_hash is then empty
 
 
 class BrowserSessions:
@@ -45,13 +46,13 @@ class BrowserSessions:
             while len(self.attempts) > 512:
                 self.attempts.popitem(last=False)
 
-    def issue(self, key_hash, old_token=None):
+    def issue(self, key_hash, old_token=None, user_id=None):
         with self.lock:
             self.revoke(old_token)
             token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             wall, mono = self.clock(), self.monotonic()
             self.sessions[hashlib.sha256(token.encode()).hexdigest()] = BrowserSession(
-                key_hash, csrf, wall + self.lifetime, mono + self.lifetime, wall, mono)
+                key_hash, csrf, wall + self.lifetime, mono + self.lifetime, wall, mono, user_id)
             while len(self.sessions) > self.limit:
                 self.sessions.popitem(last=False)
             return token, csrf
@@ -87,10 +88,16 @@ def key_role(settings, digest):
     return next((role for stored, role in settings.api_keys.items() if hmac.compare_digest(stored, digest)), None)
 
 
-def browser_identity(request, sessions, settings, *, mutation=False):
+def browser_identity(request, sessions, settings, *, mutation=False, user_lookup=None):
+    """Session and global role. For a person, user_lookup(user_id) re-checks the account on every request."""
     token = request.cookies.get(COOKIE)
     session = sessions.lookup(token)
-    role = key_role(settings, session.key_hash)
+    if session.user_id:
+        found = user_lookup(session.user_id) if user_lookup else None
+        request.state.person = found
+        role = found['role'] if found else None
+    else:
+        role = key_role(settings, session.key_hash)
     if role is None:
         sessions.revoke(token)
         raise HTTPException(401, 'Your access is no longer available')
@@ -102,7 +109,7 @@ def browser_identity(request, sessions, settings, *, mutation=False):
     return session, role
 
 
-def mount_browser(app, settings):
+def mount_browser(app, settings, user_lookup=None):
     sessions = BrowserSessions()
     app.state.browser_sessions = sessions
 
@@ -111,7 +118,7 @@ def mount_browser(app, settings):
         response = await call_next(request)
         response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"})
+            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"})
         return response
 
     @app.post('/auth/session')
@@ -146,12 +153,14 @@ def mount_browser(app, settings):
 
     @app.get('/auth/session')
     def who_am_i(request: Request):
-        session, role = browser_identity(request, sessions, settings)
-        return {'role': role, 'csrf_token': session.csrf}
+        session, role = browser_identity(request, sessions, settings, user_lookup=user_lookup)
+        person = getattr(request.state, 'person', None)
+        user = {k: person['user'][k] for k in ('login', 'name', 'avatar_url')} | {'admin': role == 'admin'} if person else None
+        return {'role': role, 'csrf_token': session.csrf, 'user': user}
 
     @app.delete('/auth/session')
     def sign_out(request: Request):
-        browser_identity(request, sessions, settings, mutation=True)
+        browser_identity(request, sessions, settings, mutation=True, user_lookup=user_lookup)
         sessions.revoke(request.cookies.get(COOKIE))
         response = JSONResponse({'signed_out': True})
         response.delete_cookie(COOKIE, path='/', httponly=True, samesite='strict',
