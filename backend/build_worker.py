@@ -116,9 +116,10 @@ class Runner:
 
 class Reporter:
     """Buffers log lines and reports state to the API. Every report renews the build lease."""
-    def __init__(self, client, build):
+    def __init__(self, client, build, path=None, stage='fetching', stages=('building', 'scanning')):
         self.client, self.id, self.lease = client, build['id'], build['lease_id']
-        self.buffer, self.last, self.cancel_requested, self.stage = [], time.monotonic(), False, 'fetching'
+        self.path = path or f"/builder/builds/{build['id']}/events"
+        self.buffer, self.last, self.cancel_requested, self.stage, self.stages = [], time.monotonic(), False, stage, stages
         self.hidden = []   # host paths that must never appear in user-visible logs
 
     def log(self, stream, line, stage=None):
@@ -136,7 +137,7 @@ class Reporter:
     def flush(self, **fields):
         while True:
             batch, self.buffer = self.buffer[:200], self.buffer[200:]
-            response = self.client.post(f'/builder/builds/{self.id}/events', json={'lease_id': self.lease, 'logs': batch, **fields})
+            response = self.client.post(self.path, json={'lease_id': self.lease, 'logs': batch, **fields})
             if response.status_code == 409:
                 raise LeaseLost()
             response.raise_for_status()
@@ -148,7 +149,7 @@ class Reporter:
 
     def state(self, state, **fields):
         self.flush(state=state, **fields)
-        if state in ('building', 'scanning'):
+        if state in self.stages:
             self.stage = state
 
 

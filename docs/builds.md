@@ -1,8 +1,8 @@
 # Project builds (source intake and build service)
 
-Phase 1, steps 1–2: a registered project's Git branch can be fetched and built into a
-container image, then scanned. **Deployment is not connected yet.** A successful build
-ends with an image ready for the next step.
+Phase 1, steps 2–3: a registered project's Git branch can be fetched and built into a
+container image, then scanned. A successful build pushed to a registry can then be
+deployed: see [deployments](deployments.md).
 
 ```
 Build now ─► queued ─► fetching ─► building ─► scanning ─► succeeded
@@ -80,7 +80,7 @@ Add the builder key's SHA-256 to the API configuration with role `builder`. The 
 > rules) is Phase 2 work.
 
 ## Not done yet
-Deploying built images (per-project Kubernetes templates), building without a Dockerfile,
+Building without a Dockerfile,
 private repositories, push webhooks and isolated build sandboxes.
 
 Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL) and

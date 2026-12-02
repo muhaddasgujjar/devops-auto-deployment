@@ -10,13 +10,14 @@ export const statusNames = {
   telemetry_unavailable: 'Prometheus unavailable', workload_signal: 'Workload signal',
   active: 'Active', archived: 'Archived',
   queued: 'Queued', fetching: 'Fetching source', building: 'Building image', scanning: 'Scanning', succeeded: 'Succeeded', cancelled: 'Cancelled',
+  applying: 'Applying', live: 'Live', rolled_back: 'Rolled back', superseded: 'Superseded',
 };
 
 export function label(status) { return statusNames[status] || status || 'Unknown'; }
 export function tone(status) {
-  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved', 'active', 'succeeded'].includes(status)) return 'good';
+  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved', 'active', 'succeeded', 'live'].includes(status)) return 'good';
   if (['rejected', 'readiness_aborted', 'aborted', 'FAILURE', 'Failed', 'failed', 'firing', 'dead'].includes(status)) return 'bad';
-  if (['inconclusive', 'telemetry_error', 'Error', 'Inconclusive', 'excluded', 'stale', 'unavailable', 'api_unavailable', 'historical', 'proposed', 'applying', 'verifying', 'queued', 'fetching', 'building', 'scanning'].includes(status)) return 'warn';
+  if (['inconclusive', 'telemetry_error', 'Error', 'Inconclusive', 'excluded', 'stale', 'unavailable', 'api_unavailable', 'historical', 'proposed', 'applying', 'verifying', 'queued', 'fetching', 'building', 'scanning', 'applying', 'rolled_back'].includes(status)) return 'warn';
   return 'muted';
 }
 export function scanSummary(artifact) {
@@ -75,4 +76,13 @@ export function duration(start, end, now = Date.now()) {
   if (!start) return '—';
   const seconds = Math.max(0, Math.round(((end ? Date.parse(end) : now) - Date.parse(start)) / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export const DEPLOY_STEPS = ['queued', 'applying', 'verifying', 'live'];
+export const ACTIVE_DEPLOY = ['queued', 'applying', 'verifying'];
+export function deploySteps(item) {
+  if (['live', 'superseded'].includes(item.state)) return DEPLOY_STEPS.map(step => ({ step, status: 'done' }));
+  const failedAt = ['failed', 'rolled_back'].includes(item.state) ? item.failure_stage : null;
+  const index = DEPLOY_STEPS.indexOf(failedAt || item.state);
+  return DEPLOY_STEPS.map((step, i) => ({ step, status: i < index ? 'done' : i === index ? (failedAt ? 'failed' : 'current') : 'pending' }));
 }

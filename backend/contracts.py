@@ -287,3 +287,37 @@ class BuildEvent(Contract):
         if self.scan is not None and len(json.dumps(self.scan)) > 20000:
             raise ValueError('Scan summary is too large')
         return self
+
+
+class DeployRequest(Contract):
+    build: int = Field(ge=1, le=2**63 - 1)
+
+
+class DeployLogLine(Contract):
+    stage: Literal['queued', 'applying', 'verifying', 'rollback', 'finished']
+    stream: Literal['system', 'output', 'warning', 'error']
+    line: str = Field(max_length=2000)
+
+    @field_validator('line')
+    @classmethod
+    def printable(cls, value):
+        return value.replace('\x00', '')
+
+
+class DeployEvent(Contract):
+    lease_id: str = Field(min_length=36, max_length=36)
+    state: Literal['verifying', 'live', 'failed', 'rolled_back'] | None = None
+    logs: list[DeployLogLine] = Field(default_factory=list, max_length=200)
+    manifest_sha256: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    diagnosis: dict | None = None
+    failure_stage: Literal['applying', 'verifying'] | None = None
+    failure_reason: str | None = Field(default=None, min_length=1, max_length=800)
+
+    @model_validator(mode='after')
+    def consistent(self):
+        failing = self.state in ('failed', 'rolled_back')
+        if failing != (self.failure_reason is not None) or failing != (self.failure_stage is not None):
+            raise ValueError('failure_stage and failure_reason are required exactly when the deployment failed or was rolled back')
+        if self.diagnosis is not None and len(json.dumps(self.diagnosis)) > 20000:
+            raise ValueError('Diagnosis is too large')
+        return self

@@ -12,8 +12,11 @@ MIGRATOR = 'release_state_migrator'
 TABLES = ('projects', 'environments', 'builds', 'artifacts', 'releases', 'analyses',
           'observations', 'incoming_events', 'audit', 'alembic_version', 'recoveries', 'health_windows', 'recovery_events',
           'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events',
-          'project_settings', 'project_audit', 'project_builds', 'project_build_logs')
+          'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
+          'project_deployments', 'project_deployment_logs')
 UPDATES = {
+    'project_deployments': ('state', 'manifest_sha256', 'diagnosis', 'failure_stage', 'failure_reason', 'deployer', 'lease_id',
+                            'lease_until', 'started_at', 'finished_at', 'live_at', 'log_lines'),
     'project_builds': ('state', 'source_commit', 'image', 'image_digest', 'scan', 'failure_stage', 'failure_reason',
                        'cancel_requested', 'builder', 'lease_id', 'lease_until', 'started_at', 'finished_at', 'log_lines'),
     'project_settings': ('display_name', 'state', 'version', 'repository_url', 'branch', 'port', 'health_path',

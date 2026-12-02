@@ -13,13 +13,14 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
-                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent)
+                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
 from backend.browser import browser_identity, key_role, mount_browser
 from backend.projects import ProjectNotFound, ProjectService
 from backend.builds import BuildNotFound, BuildService
+from backend.deployments import DeploymentNotFound, DeploymentService
 
 
 def content_hash(payload):
@@ -64,12 +65,13 @@ def create_app(settings=None):
             return channel + ':' + role + ':' + digest[:12]
         return dependency
 
-    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder')
+    read = authorize('read', 'developer', 'admin', 'recovery', 'notifier', 'builder', 'deployer')
     write = authorize('developer', 'admin')
     admin = authorize('admin')
     recover = authorize('admin', 'recovery')
     notify = authorize('admin', 'notifier')
     builder = authorize('builder')
+    deployer = authorize('deployer')
 
     from backend.monitoring import MonitoringService
 
@@ -183,6 +185,37 @@ def create_app(settings=None):
     @app.post('/projects/{slug}/builds/{number}/cancel')
     def cancel_build(request: Request, slug: ProjectSlug, number: int = Path(ge=1), actor=Depends(write)):
         return BuildService(request.app.state.service).cancel(slug, number, actor)
+
+    @app.exception_handler(DeploymentNotFound)
+    async def deployment_not_found(request, exc):
+        return JSONResponse(status_code=404, content={'detail': 'Deployment not found'})
+
+    @app.post('/projects/{slug}/deployments', status_code=201)
+    async def request_deployment(request: Request, slug: ProjectSlug, actor=Depends(write)):
+        envelope = parse(await body(request), DeployRequest)
+        return await run_in_threadpool(DeploymentService(request.app.state.service).request, slug, envelope.build, actor)
+
+    @app.get('/projects/{slug}/deployments', dependencies=[Depends(read)])
+    def project_deployments(request: Request, slug: ProjectSlug, limit: int = Query(50, ge=1, le=100)):
+        return DeploymentService(request.app.state.service).list(slug, limit)
+
+    @app.get('/projects/{slug}/deployments/{number}', dependencies=[Depends(read)])
+    def project_deployment(request: Request, slug: ProjectSlug, number: int = Path(ge=1)):
+        return DeploymentService(request.app.state.service).get(slug, number)
+
+    @app.get('/projects/{slug}/deployments/{number}/logs', dependencies=[Depends(read)])
+    def project_deployment_logs(request: Request, slug: ProjectSlug, number: int = Path(ge=1),
+                                after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=1000)):
+        return DeploymentService(request.app.state.service).logs(slug, number, after, limit)
+
+    @app.post('/deployer/claim')
+    def deployer_claim(request: Request, actor=Depends(deployer)):
+        return DeploymentService(request.app.state.service).claim(actor)
+
+    @app.post('/deployer/deployments/{deployment_id}/events')
+    async def deployer_event(deployment_id: str, request: Request, actor=Depends(deployer)):
+        envelope = parse(await body(request), DeployEvent)
+        return await run_in_threadpool(DeploymentService(request.app.state.service).event, deployment_id, envelope, actor)
 
     @app.post('/builder/claim')
     def builder_claim(request: Request, actor=Depends(builder)):
