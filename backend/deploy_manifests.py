@@ -23,9 +23,14 @@ def render(deployment):
     return [
         {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': ns, 'labels': {
             **labels, 'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/warn': 'restricted'}}},
+        # Room for every replica plus one surge pod during updates, and a little headroom for debug/probe pods.
         {'apiVersion': 'v1', 'kind': 'ResourceQuota', 'metadata': {'name': 'project-limits', 'namespace': ns, 'labels': labels},
-         'spec': {'hard': {'pods': str(replicas * 2 + 2), 'limits.cpu': f'{cpu * (replicas + 1)}m',
-                           'limits.memory': f'{memory * (replicas + 1)}Mi'}}},
+         'spec': {'hard': {'pods': str(replicas * 2 + 3), 'limits.cpu': f'{cpu * (replicas + 1) + 200}m',
+                           'limits.memory': f'{memory * (replicas + 1) + 128}Mi'}}},
+        # Pods that declare no resources (e.g. kubectl run for debugging) get small defaults instead of being rejected by the quota.
+        {'apiVersion': 'v1', 'kind': 'LimitRange', 'metadata': {'name': 'defaults', 'namespace': ns, 'labels': labels},
+         'spec': {'limits': [{'type': 'Container', 'default': {'cpu': '100m', 'memory': '64Mi'},
+                              'defaultRequest': {'cpu': '25m', 'memory': '32Mi'}}]}},
         {'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels},
          'automountServiceAccountToken': False},
         {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels,

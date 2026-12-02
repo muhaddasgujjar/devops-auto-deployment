@@ -39,7 +39,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual({x['metadata'].get('namespace', x['metadata']['name']) for x in self.items.values()}, {'rl-shop-api'})
         self.assertEqual(self.items['Namespace']['metadata']['labels']['pod-security.kubernetes.io/enforce'], 'baseline')
         self.assertIn('NetworkPolicy', self.items)
-        self.assertEqual(self.items['ResourceQuota']['spec']['hard']['pods'], '6')
+        self.assertEqual(self.items['ResourceQuota']['spec']['hard'], {'pods': '7', 'limits.cpu': '1700m', 'limits.memory': '896Mi'})
+        self.assertEqual(self.items['LimitRange']['spec']['limits'][0]['default'], {'cpu': '100m', 'memory': '64Mi'})
 
     def test_image_is_pinned_and_settings_are_applied(self):
         spec = self.items['Deployment']['spec']
@@ -88,6 +89,10 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(result['cause'], 'image_pull')
 
 
+def kind(document, name):
+    return next(x for x in document['items'] if x['kind'] == name)
+
+
 class Kubectl:
     """Scripted kubectl: records applied manifests and answers rollout/pod queries in sequence."""
     def __init__(self, apply_ok=True, rollouts=(True,), pods=None, logs=()):
@@ -126,7 +131,7 @@ class DeployWorkerTests(unittest.TestCase):
         outcome, api = self.run_deploy(kubectl, deployment())
         self.assertEqual((outcome, api.states), ('live', ['verifying', 'live']))
         self.assertEqual(api.events[[e.get('state') for e in api.events].index('verifying')]['manifest_sha256'], manifest(deployment())[1])
-        self.assertEqual(kubectl.applied[0]['items'][3]['spec']['template']['spec']['containers'][0]['image'], IMAGE)
+        self.assertEqual(kind(kubectl.applied[0], 'Deployment')['spec']['template']['spec']['containers'][0]['image'], IMAGE)
         self.assertTrue(any('--server-side' in c and '--field-manager=release-lab' in c for c in kubectl.commands))
 
     def test_rejected_apply_fails_with_kubernetes_message(self):
@@ -161,7 +166,7 @@ class DeployWorkerTests(unittest.TestCase):
         kubectl = Kubectl(rollouts=[False, True], pods=[[pod('app-1', ready=False)]])
         outcome, api = self.run_deploy(kubectl, deployment(previous=True))
         self.assertEqual((outcome, api.final['state']), ('rolled_back', 'rolled_back'))
-        restored = kubectl.applied[1]['items'][3]
+        restored = kind(kubectl.applied[1], 'Deployment')
         self.assertEqual(restored['spec']['template']['spec']['containers'][0]['image'], OLD_IMAGE)
         self.assertEqual((restored['spec']['replicas'], restored['spec']['template']['metadata']['labels']['release-lab/deployment']), (1, '3'),
                          'the previous version is re-rendered exactly, including its own settings')
