@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
-import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY } from './presentation.mjs';
+import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle } from './presentation.mjs';
 import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
 import './style.css';
@@ -202,7 +202,7 @@ function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { ses
       <Field id="project-memory_mib" label="Memory (MiB)" help="64–2048" error={errors.memory_mib as string}>{input('memory_mib', { inputMode: 'numeric' })}</Field>
     </div></fieldset>
     <fieldset><legend>Release checks <span className="optional">after each deployment</span></legend>
-      <p className="field-help">Requests are sent through the public address. Server errors (5xx) and timeouts count as failures; 4xx does not. A version that breaks a limit is rolled back.</p>
+      <p className="field-help">Requests are sent through the public address. Server errors (5xx) and timeouts count as failures; 4xx does not, unless nearly every request is refused. A version that breaks a limit is rolled back.</p>
       <div className="form-grid three">
       <Field id="project-check_path" label="Path to check" help="A page or endpoint real users hit" error={errors.check_path as string}>{input('check_path', { spellCheck: false })}</Field>
       <Field id="project-max_error_percent" label="Max errors (%)" help="0–50" error={errors.max_error_percent as string}>{input('max_error_percent', { inputMode: 'numeric' })}</Field>
@@ -241,7 +241,7 @@ function ProjectList({ session, onExpired }: { session: Session; onExpired: (mes
   return <>
     <div className="page-heading"><div><span className="eyebrow">ONBOARDING</span><h1>Projects</h1><p>Applications registered for delivery and their runtime settings.</p></div>
       {canCreate(session) && <a className="button primary" href="#/projects/new"><Icon name="plus"/>New project</a>}</div>
-    <div className="notice"><Icon name="info"/><div><strong>Settings only for now</strong><p>Saving a project records its configuration. Fetching source, building and deploying it are not connected yet.</p></div></div>
+    <div className="notice"><Icon name="info"/><div><strong>From repository to running app</strong><p>Register a public Git repository, then build and deploy it from the project page. No Dockerfile? Node.js, Python and static sites are detected and built automatically.</p></div></div>
     {error ? <section className="section-panel"><Empty title="Projects are unavailable">{error}</Empty></section> : !projects ? <div className="skeleton" aria-label="Loading projects"><span/><span/><span/></div> :
     <section className="section-panel">
       <div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search projects" placeholder="Search name or repository…" value={search} onChange={event => setSearch(event.target.value)}/></label>
@@ -315,7 +315,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     {!editing && <MembersPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {project.access?.can_own && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Owners only.</p></div></div>
       <div className="audit-list">{history.map(entry => <article key={entry.id} className="audit-entry"><time>{date(entry.created_at)}</time><div>
-        <strong>{entry.action === 'project_created' ? 'Created' : entry.action === 'project_archived' ? 'Archived' : 'Updated'} · v{entry.version}</strong> <span className="subtle">{entry.actor}</span>
+        <strong>{auditTitle(entry)} · v{entry.version}</strong> <span className="subtle">{entry.actor}</span>
         {entry.data.changes && <ul className="change-list">{Object.entries(entry.data.changes).map(([field, change]) => <li key={field}><code>{field}</code>: {JSON.stringify(change.from)} → {JSON.stringify(change.to)}</li>)}</ul>}
       </div></article>)}</div></section>}
     {project.access?.can_own && active && !editing && <section className="section-panel danger-zone"><div className="section-heading"><div><h2>Archive project</h2><p>Hides the project and makes it read-only. This cannot be undone from the portal.</p></div></div>
@@ -352,7 +352,7 @@ function BuildsPanel({ session, project, onExpired, onToast }: { session: Sessio
   const develop = Boolean(project.access?.can_develop);
   const canBuild = develop && project.state === 'active' && !noSource && !running;
   return <section className="section-panel">
-    <div className="section-heading"><div><h2>Builds</h2><p>Fetch the configured branch, build its Dockerfile into an image, and scan it.</p></div>
+    <div className="section-heading"><div><h2>Builds</h2><p>Fetch the configured branch, build it into an image (with its Dockerfile, or a generated one for Node.js, Python and static sites), and scan it.</p></div>
       {develop && project.state === 'active' && <button className="button primary" disabled={!canBuild || starting} onClick={() => void start()}
         title={noSource ? 'Set a Git repository and branch first' : running ? `Build #${running.number} is still running` : 'Start a build'}><Icon name="build"/>{starting ? 'Starting…' : 'Build now'}</button>}</div>
     {noSource && <div className="notice inset"><Icon name="info"/><div><strong>No source configured</strong><p>Edit settings and add a Git repository and branch to build this project.</p></div></div>}

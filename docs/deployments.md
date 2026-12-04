@@ -42,15 +42,21 @@ previous deployment exactly, with its own image and settings.
    separates three cases: `kubectl` missing, cluster unreachable, or Kubernetes rejected the
    change (with its message).
 2. `kubectl rollout status` (180 s): new pods must pass their probes before old ones stop.
+   Probes send `Host: localhost` rather than the pod IP, so frameworks that check the Host header
+   (Django `ALLOWED_HOSTS`, Rails host authorization) answer them.
 3. A stability window (15 s): pods must stay ready with no new restarts.
 4. If it fails, the diagnosis reads pod status and names the most fundamental cause first:
    image pull failure, container config error, out of memory, crashing (with the app's last
    30 log lines), no cluster capacity, failing readiness check (with path and port), or
-   startup check not passing.
+   startup check not passing. For a container that is running but failing its checks, its current
+   log lines are shown too (usually the app's error). A start command that exits with code 0 is
+   reported as "finishes instead of keeping a web server running". A public address answering
+   400 is explained as the app rejecting the public host name.
 5. **Release check** (when ingress is configured): wait until the public route answers the
    readiness path, then send 40 requests to the project's **check path** through the ingress
    controller. Server errors (5xx), timeouts and connection failures count as errors; 4xx is
-   the app answering. The error percentage and p95 latency must stay within the project's
+   the app answering, unless 90 % or more of the responses are 4xx: then the version is refusing
+   nearly everyone (wrong check path, sign-in required, host name rejected) and the check fails. The error percentage and p95 latency must stay within the project's
    **max errors %** and **max p95 ms** (defaults: `/`, 5 %, 1000 ms). The measured numbers,
    status codes and verdict are stored with the deployment and shown in the portal.
 6. If a previous version was live, it is **restored** (state `rolled_back`). On a first

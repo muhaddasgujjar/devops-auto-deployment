@@ -24,7 +24,10 @@ def render(deployment, ingress=None):
     env = dict(settings.get('env') or {})
     env.setdefault('PORT', str(port))   # many frameworks read PORT; an explicit project value wins
     cpu, memory, replicas = settings['cpu_millicores'], settings['memory_mib'], settings['replicas']
-    probe = lambda path, **extra: {'httpGet': {'path': path, 'port': 'http'}, 'timeoutSeconds': 3, **extra}
+    # Probes send Host: localhost instead of the pod's changing IP, which frameworks with host checks
+    # (Django ALLOWED_HOSTS, Rails host authorization) reject with 400 although the app is healthy.
+    probe = lambda path, **extra: {'httpGet': {'path': path, 'port': 'http', 'httpHeaders': [{'name': 'Host', 'value': 'localhost'}]},
+                                   'timeoutSeconds': 3, **extra}
     pod_labels = {**labels, 'release-lab/deployment': str(number), 'release-lab/build': str(deployment['build_number'])}
     resources = [
         {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': ns, 'labels': {
@@ -110,8 +113,12 @@ def diagnose(pods, settings, image):
                 problems.append(_problem(name, 'out_of_memory', f"Killed after exceeding {settings['memory_mib']} MiB",
                     f"The app used more than its {settings['memory_mib']} MiB memory limit. Increase memory in the project settings."))
             elif reason == 'CrashLoopBackOff' or last.get('exitCode') not in (None, 0):
+                finished = last.get('exitCode') == 0
                 problems.append(_problem(name, 'crashing', f"Exited with code {last.get('exitCode')} ({last.get('reason') or 'Error'}); "
                                          f"restarted {container.get('restartCount', 0)} time(s)",
+                    'The start command finishes instead of keeping a web server running (it exited without an error). '
+                    f"Start a server that listens on port {settings['port']}, for example with gunicorn or uvicorn, "
+                    'or set the web: command in a Procfile.' if finished else
                     'The app keeps exiting. The last log lines below usually show why: a missing setting, a wrong start command or a dependency error.'))
             elif container.get('started') and not container.get('ready'):
                 problems.append(_problem(name, 'not_ready', f"Running but not ready",
@@ -119,7 +126,8 @@ def diagnose(pods, settings, image):
                     f"Make sure the app listens on port {settings['port']} (it receives PORT={settings['port']}) and answers that path with HTTP 200."))
             elif not container.get('started') and (container.get('state') or {}).get('running'):
                 problems.append(_problem(name, 'starting', 'Container is running but has not passed its startup check',
-                    f"GET {settings['health_path']} on port {settings['port']} has not succeeded yet. Check the health check path and port."))
+                    f"GET {settings['health_path']} on port {settings['port']} has not succeeded yet. If the app's log lines below show an "
+                    'error, it is answering but failing; otherwise check the health check path and port.'))
     order = ['image_pull', 'container_config', 'out_of_memory', 'crashing', 'unschedulable', 'not_ready', 'starting']
     problems.sort(key=lambda p: order.index(p['kind']))
     if not problems:
@@ -137,10 +145,18 @@ def percentile(values, fraction):
     return ordered[min(len(ordered) - 1, max(0, round(fraction * len(ordered) + 0.5) - 1))]
 
 
+# A few 4xx answers are normal (a bot path, a missing favicon), so they are not errors. But when nearly every request
+# is refused (wrong check path, sign-in required, host name rejected) the version is not serving anyone.
+MAX_CLIENT_ERROR_PERCENT = 90
+
+
 def evaluate(samples, settings):
-    """samples: [(status or None, seconds)]. Errors are 5xx, timeouts and connection failures; 4xx is the app's answer."""
+    """samples: [(status or None, seconds)]. Errors are 5xx, timeouts and connection failures; 4xx is the app's answer,
+    unless nearly all responses are 4xx."""
     total = len(samples)
     errors = sum(1 for status, _ in samples if status is None or status >= 500)
+    client_errors = sum(1 for status, _ in samples if status is not None and 400 <= status < 500)
+    client_percent = round(100 * client_errors / total, 1) if total else 0.0
     latencies = [seconds * 1000 for status, seconds in samples if status is not None]
     error_percent = round(100 * errors / total, 1) if total else 100.0
     p95 = percentile(latencies, 0.95)
@@ -151,15 +167,21 @@ def evaluate(samples, settings):
         statuses[key] = statuses.get(key, 0) + 1
     error_ok = error_percent <= settings['max_error_percent']
     latency_ok = p95 is not None and p95 <= settings['max_p95_ms']
+    answering_ok = client_percent < MAX_CLIENT_ERROR_PERCENT
     result = {'path': settings['check_path'], 'requests': total, 'errors': errors, 'error_percent': error_percent,
+              'client_errors': client_errors,
               'p50_ms': round(p50) if p50 is not None else None, 'p95_ms': round(p95) if p95 is not None else None,
               'max_error_percent': settings['max_error_percent'], 'max_p95_ms': settings['max_p95_ms'],
-              'statuses': statuses, 'passed': error_ok and latency_ok}
+              'statuses': statuses, 'passed': error_ok and latency_ok and answering_ok}
     problems = []
     if not error_ok:
         problems.append(f"{error_percent}% of {total} requests to {settings['check_path']} failed (limit {settings['max_error_percent']}%)")
     if not latency_ok:
         problems.append(f"95% of responses took up to {round(p95) if p95 is not None else 'n/a'} ms (limit {settings['max_p95_ms']} ms)")
+    if not answering_ok:
+        common = max((s for s in statuses if s.startswith('4')), key=statuses.get)
+        problems.append(f"{client_percent}% of {total} requests to {settings['check_path']} were refused (mostly HTTP {common}). "
+                        f"Use a check path that answers without signing in, and allow the public host name")
     result['summary'] = ('Release check passed: ' if result['passed'] else 'Release check failed: ') + (
         '; '.join(problems) if problems else f"{error_percent}% errors, p95 {result['p95_ms']} ms over {total} requests")
     return result

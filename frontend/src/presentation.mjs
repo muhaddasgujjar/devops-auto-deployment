@@ -86,3 +86,18 @@ export function deploySteps(item) {
   const index = DEPLOY_STEPS.indexOf(failedAt || item.state);
   return DEPLOY_STEPS.map((step, i) => ({ step, status: i < index ? 'done' : i === index ? (failedAt ? 'failed' : 'current') : 'pending' }));
 }
+
+const auditActions = {
+  project_created: () => 'Created', project_updated: () => 'Settings changed', project_archived: () => 'Archived',
+  build_requested: d => `Build #${d.build} requested${d.branch ? ` (${d.branch})` : ''}`,
+  build_cancel_requested: d => `Build #${d.build} cancellation requested`,
+  deploy_requested: d => `Deployment #${d.deployment} requested (build #${d.build})`,
+  member_added: d => `${d.login} added as ${d.role}`,
+  member_role_changed: d => `${d.login} changed from ${d.previous} to ${d.role}`,
+  member_removed: d => `${d.login} removed (was ${d.role})`,
+};
+/** Plain-language title for a project history entry; unknown actions show their raw name rather than a guess. */
+export function auditTitle(entry) {
+  const describe = auditActions[entry.action];
+  return describe ? describe(entry.data || {}) : entry.action;
+}

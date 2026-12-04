@@ -71,9 +71,14 @@ class DeployWorker:
             if status is not None and 200 <= status < 300:
                 break
             if attempt == attempts:
+                # The pods already passed their health checks (sent as Host: localhost), so a 400 here is almost
+                # always the app refusing the public host name.
+                summary = (f'The app answers its health checks but rejects requests for {host} with HTTP 400. Frameworks that '
+                           f'check the Host header need {host} allowed, for example Django ALLOWED_HOSTS or Rails config.hosts.'
+                           if status == 400 else 'The ingress route never returned a healthy response.')
                 raise DeployFailure('verifying', f"The public address did not start answering {settings['readiness_path']} within "
                                                  f"{self.config['route_wait_seconds']}s (last status: {status or 'no response'}).",
-                                    {'cause': 'route', 'summary': 'The ingress route never returned a healthy response.', 'problems': []})
+                                    {'cause': 'route', 'summary': summary, 'problems': []})
             self.sleep(2)
             report.tick()
         count = self.config['check_requests']
@@ -118,13 +123,17 @@ class DeployWorker:
             return {'items': []}
 
     def explain(self, report, deployment, namespace):
-        """Collect pod status and the crashing container's last log lines into a diagnosis."""
+        """Collect pod status and the failing container's last log lines into a diagnosis.
+
+        A crashed container's logs come from its previous run; a running one that fails its checks
+        (often answering with an error) shows the reason in its current logs."""
         settings = deployment['settings']
         found = diagnose(self.pods(report, namespace, deployment['number']), settings, deployment['image'])
-        crashing = next((p for p in found['problems'] if p['kind'] in ('crashing', 'out_of_memory')), None)
-        if crashing:
+        failing = next((p for p in found['problems'] if p['kind'] in ('crashing', 'out_of_memory', 'not_ready', 'starting')), None)
+        if failing:
             lines = []
-            self.run(report, self.kubectl('-n', namespace, 'logs', crashing['pod'], '-c', 'app', '--previous', '--tail=30'), capture=lines, quiet=True)
+            previous = ['--previous'] if failing['kind'] in ('crashing', 'out_of_memory') else []
+            self.run(report, self.kubectl('-n', namespace, 'logs', failing['pod'], '-c', 'app', *previous, '--tail=30'), capture=lines, quiet=True)
             found['logs'] = lines[-30:]
         for problem in found['problems'][:5]:
             report.log('error', f"{problem['pod']}: {problem['kind'].replace('_', ' ')} — {problem['message']}")

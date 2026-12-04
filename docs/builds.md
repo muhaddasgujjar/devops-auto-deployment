@@ -51,8 +51,10 @@ retried silently. Logs are capped at 5,000 lines per build.
 
 ## Build and scan
 
-- A `Dockerfile` is required at the repository root (Phase 1). The worker warns if its
+- With a `Dockerfile` at the repository root, that Dockerfile is used. The worker warns if its
   `EXPOSE` does not match the project's port.
+- Without one, the worker detects the stack and builds with a **generated Dockerfile** (Phase 2,
+  step 2). See [building without a Dockerfile](#building-without-a-dockerfile).
 - `docker build --pull` with labels for project, build number and commit. The image is tagged
   `<registry or release-lab>/<slug>:<commit12>-b<n>`. With `registry` and `push: true`, the
   image is pushed and recorded by its immutable registry digest.
@@ -79,9 +81,52 @@ Add the builder key's SHA-256 to the API configuration with role `builder`. The 
 > never on the API or cluster host. Stronger isolation (rootless BuildKit, network egress
 > rules) is Phase 2 work.
 
+## Building without a Dockerfile
+
+Phase 2, step 2. Most people bring code, not a Dockerfile. When the repository root has no
+`Dockerfile`, the worker reads a few well-known files (it never runs repository code to decide)
+and writes a platform-owned Dockerfile in the build's work folder, **outside the build context**.
+The generated Dockerfile is printed in the build log, and the image is labelled
+`release-lab.dockerfile=node|python|static` (or `dockerfile` for the repository's own).
+
+| Detected by (first match) | Stack | Base image | Start command |
+|---|---|---|---|
+| `package.json` | Node.js 20, 22 or 24 (from `engines.node`, default 22) | `node:<v>-alpine` | Procfile `web:`, else the `start` script (with `prestart`, run directly as `npm start` would), else `node` + `main` / `server.js` / `index.js` / `app.js` |
+| `requirements.txt`, `pyproject.toml`, `app.py` or `main.py` | Python 3.11–3.14 (from `.python-version` or `runtime.txt`, default 3.13) | `python:<v>-alpine` | Procfile `web:`, else Django + gunicorn, FastAPI/Starlette + uvicorn (also via `fastapi[standard]`/`[all]`), Flask + gunicorn, else `python main.py` / `app.py` / `server.py` |
+| `index.html` in the root, `public/`, `dist/` or `build/` | Static site | `nginxinc/nginx-unprivileged:stable-alpine` | nginx on the project port; unknown paths serve `index.html` |
+
+- **Node.js:** installs with the lockfile's tool: `npm ci`, `yarn install --frozen-lockfile` /
+  `--immutable` (Yarn 2+), or `pnpm install --frozen-lockfile` (Yarn and pnpm through corepack).
+  Without a lockfile it uses `npm install` and warns. A `build` script runs after installing;
+  then development dependencies are removed (`npm prune --omit=dev`, `pnpm prune --prod`,
+  `yarn install --production`; Yarn 2+ keeps them) and `NODE_ENV=production` is set.
+  `node_modules/.bin` is on `PATH`, so the start script runs without npm.
+- **Python:** `pip install -r requirements.txt`, or `pip install .` for `pyproject.toml`.
+  Django projects run `manage.py collectstatic --noinput` at build time (a failure only warns).
+  A FastAPI/Starlette app with no server to run it fails the build with a clear reason.
+  `Pipfile`-only projects are asked to export a `requirements.txt`. Packages that must be compiled
+  may fail on Alpine; the log says to add a `python:<v>-slim` Dockerfile in that case.
+- **Every generated image** runs as a non-root user, receives `PORT=<project port>`, exposes that
+  port and applies Alpine security updates (`apk upgrade`), so the required scan has a
+  realistic chance of passing. A Procfile `web:` command always wins and runs through `sh -c`
+  so `$PORT` expands.
+- **No package managers at run time.** After installing, the image removes npm, npx, yarn,
+  pnpm and corepack (Node) or pip, and setuptools/wheel unless the project lists them (Python).
+  Their bundled libraries otherwise fail the HIGH/CRITICAL scan for every app, whatever its own
+  code. If the start command itself calls one (for example `web: npm run serve`), it is kept
+  and the build log says why.
+- **Build context:** a generated `.dockerignore` keeps `.git`, `.env` / `.env.*` (except
+  `.env.example`), `node_modules`, virtual environments and Python caches out of the image. The
+  repository's own `.dockerignore` rules are appended after these, so they still apply.
+- Anything else (Go, Java, Ruby, a Procfile with only static files, ...) fails at the
+  **building** stage, with a reason that lists the supported stacks and asks for a Dockerfile.
+
+Tests: `backend_tests/test_buildpacks.py` (27) and the generated-Dockerfile cases in
+`backend_tests/test_build_worker.py`.
+
 ## Not done yet
-Building without a Dockerfile,
-private repositories, push webhooks and isolated build sandboxes.
+More stacks (Go, Java, Ruby), a start-command override in the project settings, private
+repositories, push webhooks and isolated build sandboxes.
 
 Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL) and
 `backend_tests/test_build_worker.py` (17, with a real local Git repository and stand-ins for

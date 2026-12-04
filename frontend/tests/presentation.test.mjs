@@ -26,3 +26,11 @@ test('freshness distinguishes API, source and historical states', () => {
   assert.equal(freshnessName('historical'), 'Historical evidence');
   assert.equal(relative(null), 'Not observed yet');
 });
+test('project history names what happened instead of calling everything an update', async () => {
+  const { auditTitle } = await import('../src/presentation.mjs');
+  assert.equal(auditTitle({ action: 'project_updated', data: { changes: {} } }), 'Settings changed');
+  assert.equal(auditTitle({ action: 'deploy_requested', data: { build: 2, deployment: 5 } }), 'Deployment #5 requested (build #2)');
+  assert.equal(auditTitle({ action: 'build_requested', data: { build: 1, branch: 'main' } }), 'Build #1 requested (main)');
+  assert.equal(auditTitle({ action: 'member_role_changed', data: { login: 'ana', role: 'owner', previous: 'developer' } }), 'ana changed from developer to owner');
+  assert.equal(auditTitle({ action: 'something_new', data: {} }), 'something_new');
+});

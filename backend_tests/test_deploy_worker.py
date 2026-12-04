@@ -48,6 +48,9 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(self.container['ports'], [{'name': 'http', 'containerPort': 3000}])
         self.assertEqual(self.container['readinessProbe']['httpGet']['path'], '/ready')
         self.assertEqual(self.container['livenessProbe']['httpGet']['path'], '/healthz')
+        for name in ('startupProbe', 'readinessProbe', 'livenessProbe'):
+            self.assertEqual(self.container[name]['httpGet']['httpHeaders'], [{'name': 'Host', 'value': 'localhost'}],
+                             'health checks must not depend on the pod IP, which host-checking frameworks reject')
         self.assertEqual(self.container['resources']['limits'], {'cpu': '500m', 'memory': '256Mi'})
         self.assertEqual(spec['strategy']['rollingUpdate'], {'maxUnavailable': 0, 'maxSurge': 1})
         self.assertEqual({e['name']: e['value'] for e in self.container['env']}, {'LOG_LEVEL': 'info', 'PORT': '3000'})
@@ -77,6 +80,10 @@ class DiagnoseTests(unittest.TestCase):
         crash = self.cause(pod('a', ready=False, waiting='CrashLoopBackOff', restarts=4, terminated={'exitCode': 1, 'reason': 'Error'}))
         self.assertEqual(crash['cause'], 'crashing')
         self.assertIn('code 1', crash['problems'][0]['message'])
+        finished = self.cause(pod('a', ready=False, waiting='CrashLoopBackOff', restarts=4, terminated={'exitCode': 0, 'reason': 'Completed'}))
+        self.assertEqual(finished['cause'], 'crashing')
+        self.assertIn('finishes instead of keeping a web server running', finished['summary'])
+        self.assertIn('port 3000', finished['summary'])
         self.assertIn('256 MiB', self.cause(pod('a', ready=False, terminated={'reason': 'OOMKilled', 'exitCode': 137}))['summary'])
         self.assertIn('no room', self.cause(pod('a', scheduled=False))['summary'])
         not_ready = self.cause(pod('a', ready=False))
@@ -162,6 +169,17 @@ class DeployWorkerTests(unittest.TestCase):
         self.assertIn('app> KeyError: DATABASE_URL', api.lines)
         self.assertTrue(any('--previous' in c for c in kubectl.commands))
 
+    def test_running_app_that_fails_its_checks_shows_its_current_logs(self):
+        stuck = [pod('app-1', ready=False, started=False)]
+        stuck[0]['status']['containerStatuses'][0]['state'] = {'running': {'startedAt': '2026-12-05T00:00:00Z'}}
+        kubectl = Kubectl(rollouts=[False], pods=[stuck], logs=['ValueError: Missing staticfiles manifest entry', 'GET / 500'])
+        outcome, api = self.run_deploy(kubectl, deployment())
+        self.assertEqual((outcome, api.final['diagnosis']['cause']), ('failed', 'starting'))
+        self.assertEqual(api.final['diagnosis']['logs'][-1], 'GET / 500')
+        self.assertIn('app> ValueError: Missing staticfiles manifest entry', api.lines)
+        logs = next(c for c in kubectl.commands if ' logs ' in c)
+        self.assertNotIn('--previous', logs, 'a running container is read as it is now')
+
     def test_failed_update_restores_the_previous_version(self):
         kubectl = Kubectl(rollouts=[False, True], pods=[[pod('app-1', ready=False)]])
         outcome, api = self.run_deploy(kubectl, deployment(previous=True))
@@ -219,6 +237,14 @@ class IngressAndCheckTests(unittest.TestCase):
         self.assertEqual(slow['p95_ms'], 1800)
         self.assertIn('limit 1000 ms', slow['summary'])
         self.assertFalse(evaluate([(None, 5.0)] * 5, CHECKED)['passed'], 'no responses at all must fail')
+
+    def test_version_that_refuses_nearly_every_request_fails(self):
+        refused = evaluate([(400, 0.01)] * 38 + [(200, 0.01)] * 2, CHECKED)
+        self.assertFalse(refused['passed'])
+        self.assertEqual((refused['errors'], refused['client_errors']), (0, 38))
+        self.assertIn('were refused (mostly HTTP 400)', refused['summary'])
+        mixed = evaluate([(404, 0.01)] * 20 + [(200, 0.01)] * 20, CHECKED)
+        self.assertTrue(mixed['passed'], 'many 4xx answers alongside successes are still the app answering')
 
 
 class FakeHttp:
@@ -296,6 +322,13 @@ class ReleaseCheckWorkerTests(unittest.TestCase):
         outcome, api = self.run_deploy(FakeHttp(lambda path: 503))
         self.assertEqual((outcome, api.final['diagnosis']['cause']), ('failed', 'route'))
         self.assertIn('did not start answering /ready', api.final['failure_reason'])
+        self.assertEqual(api.final['diagnosis']['summary'], 'The ingress route never returned a healthy response.')
+
+    def test_app_rejecting_the_public_host_name_is_explained(self):
+        outcome, api = self.run_deploy(FakeHttp(lambda path: 400))
+        self.assertEqual((outcome, api.final['diagnosis']['cause']), ('failed', 'route'))
+        self.assertIn('rejects requests for', api.final['diagnosis']['summary'])
+        self.assertIn('ALLOWED_HOSTS', api.final['diagnosis']['summary'])
 
     def test_probe_origin_must_be_local(self):
         with self.assertRaises(ValueError):
