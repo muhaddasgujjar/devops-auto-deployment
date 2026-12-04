@@ -33,13 +33,13 @@ def main():
         if subprocess.run(['id', '-u', user], capture_output=True).returncode:
             command('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', user)
     sha = command('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
-    if command('git', '-C', str(ROOT), 'status', '--porcelain', '--', 'backend', 'frontend'):
-        raise RuntimeError('Commit backend and frontend source before installing the service snapshot')
+    if command('git', '-C', str(ROOT), 'status', '--porcelain', '--', 'backend', 'frontend', 'marketing/site'):
+        raise RuntimeError('Commit backend, frontend and marketing site source before installing the service snapshot')
     snapshot = Path('/opt/release-lab/backend-runtime') / sha
     if not snapshot.exists():
         snapshot.mkdir(parents=True)
         with tempfile.TemporaryFile() as archive:
-            subprocess.run(['git', '-C', str(ROOT), 'archive', sha, 'backend', 'frontend'], stdout=archive, check=True)
+            subprocess.run(['git', '-C', str(ROOT), 'archive', sha, 'backend', 'frontend', 'marketing/site'], stdout=archive, check=True)
             archive.seek(0)
             with tarfile.open(fileobj=archive) as content:
                 content.extractall(snapshot, filter='data')

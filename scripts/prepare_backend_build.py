@@ -25,6 +25,11 @@ def prepare(context, wheels):
         target = context / 'frontend' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'frontend' / name, target)
+    for source in (ROOT / 'marketing/site').glob('*'):
+        if source.is_file() and source.suffix in {'.html', '.css', '.js'}:
+            target = context / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
     files = ['alembic.ini', 'requirements-backend-musl.lock', 'ci/backend.Dockerfile',
              'ci/backend_tests_entrypoint.py', 'scripts/validate_backend.py', 'scripts/render_release.py', 'scripts/backend_runtime.py',
              'docs/evidence/ci-gitops-acceptance.json', 'docs/evidence/runtime-failure-validation.json',

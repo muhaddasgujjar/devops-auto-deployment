@@ -25,6 +25,7 @@ ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY backend /app/backend
 COPY --from=frontend /frontend/dist /app/frontend/dist
+COPY marketing/site /app/marketing/site
 USER 10001:10001
 EXPOSE 8090
 CMD ["python", "-m", "uvicorn", "backend.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]

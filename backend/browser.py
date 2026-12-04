@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.staticfiles import StaticFiles
 
 COOKIE = 'release_lab_session'
@@ -178,4 +178,14 @@ def mount_browser(app, settings, user_lookup=None):
         return FileResponse(index)
 
     app.mount('/portal', StaticFiles(directory=directory, html=True, check_dir=False), name='portal')
+
+    # The public marketing site: static files only, under the same headers as the portal. It links to the console
+    # at '/' and reads /health/live for its status line; it never sees keys or sessions.
+    site = Path(os.environ.get('RELEASE_SITE_DIRECTORY', str(Path(__file__).resolve().parents[1] / 'marketing/site')))
+
+    @app.get('/site', include_in_schema=False)
+    def site_root():
+        return RedirectResponse('/site/', status_code=308)
+
+    app.mount('/site', StaticFiles(directory=site, html=True, check_dir=False), name='site')
     return sessions
