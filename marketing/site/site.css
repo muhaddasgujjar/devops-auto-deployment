@@ -287,7 +287,10 @@ main{position:relative;z-index:1}
   .hero-grid,.split,.cta-band,.docs{grid-template-columns:1fr}.split.rev>div:first-child{order:0}
   .cards,.prices,.steps,.values{grid-template-columns:1fr}.bento{grid-template-columns:1fr}.bento .card{grid-column:auto!important}
   .stats{grid-template-columns:1fr 1fr}.stat{border-bottom:1px solid var(--border)}
-  .fgrid{grid-template-columns:1fr 1fr}.nav-links,.nav-cta .ghost{display:none}.steps:before{display:none}
+  .fgrid{grid-template-columns:1fr 1fr}.nav-cta .ghost{display:none}
+  .nav .wrap{flex-wrap:wrap;height:auto;padding-top:12px;gap:0 16px}.nav-cta{margin-left:auto}
+  .nav-links{order:3;width:calc(100% + 24px);margin:4px -12px 6px;overflow-x:auto;scrollbar-width:none}.nav-links::-webkit-scrollbar{display:none}
+  .nav-links a{white-space:nowrap}.steps:before{display:none}
   .console{transform:none}.floating{display:none}.cta-band{padding:48px 28px}.cta-band .ctas{justify-content:flex-start}
   .price.feat{transform:none}.docs aside{position:static}
 }

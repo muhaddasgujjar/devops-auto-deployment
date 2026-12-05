@@ -2,12 +2,12 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* features grid content */
-const feats=[["box","Zero-config builds","Language detection and generated, non-root images. Bring a Dockerfile if you have one."],["shield","Vulnerability gate","Images are scanned before rollout. Critical findings block the release."],["pulse","Canary release checks","Candidates prove themselves on live traffic against your thresholds."],["undo","Automatic rollback","Last accepted version restored through Git when a release degrades."],["globe","Public addresses","Each project gets a routed address, checked after every change."],["key","GitHub sign-in","Allow-listed GitHub accounts with owner, developer and viewer roles."],["bell","Alerts & outbox","Versioned alert rules and a durable notification queue."],["list","Audit trail","Every action by every user, recorded and exportable."],["spark","Plain-language summaries","\"What went wrong\" explained in sentences, not stack traces."]];
+const feats=[["box","Zero-config builds","Language detection and generated, non-root images. Bring a Dockerfile if you have one."],["shield","Vulnerability gate","Images are scanned before rollout. Critical findings block the release."],["pulse","Release checks","Every new version is tested through its public address against your error and latency limits."],["undo","Automatic rollback","The previous version is restored exactly when a release fails its checks."],["globe","Public addresses","Each project gets a routed address, checked after every change."],["key","GitHub sign-in","Allow-listed GitHub accounts with owner, developer and viewer roles."],["lock","Resource limits","Default CPU and memory limits per project, editable with full change history."],["list","Audit trail","Who changed what on each project, with before and after values."],["spark","Plain-language summaries","\"What went wrong\" explained in sentences, not stack traces."]];
 $('#featCards').innerHTML=feats.map((f,i)=>`<article class="card tilt rv d${i%3+1}"><div class="ico"><svg><use href="#${f[0]}"/></svg></div><h3>${f[1]}</h3><p>${f[2]}</p></article>`).join('');
 
 /* marquee */
 /* only what the lab builds by itself today; other languages bring their own Dockerfile */
-const stacks=["Python","Node.js","Static sites","Any Dockerfile","Kubernetes","Argo CD","Argo Rollouts","Prometheus","GitHub"];
+const stacks=["Python","Node.js","Static sites","Any Dockerfile","Kubernetes","Trivy","Traefik","GitHub"];
 $('#marq').innerHTML=[...stacks,...stacks].map(s=>`<span><svg><use href="#box"/></svg>${s}</span>`).join('');
 $('#chips').innerHTML=["Python","Node.js","Static","Dockerfile"].map(s=>`<span class="chip"><span class="d"></span>${s}</span>`).join('');
 $$('#chips .chip').forEach((c,i)=>c.style.transitionDelay=i*.08+'s');
@@ -15,7 +15,7 @@ $$('#chips .chip').forEach((c,i)=>c.style.transitionDelay=i*.08+'s');
 /* router */
 function route(){
   const r=(location.hash.replace('#/','')||'home').split('/')[0];
-  const name=$(`[data-page="${r}"]`)?r:'home';
+  const name=$(`[data-page="${r}"]`)?r:'notfound';
   $$('.page').forEach(p=>p.classList.toggle('on',p.dataset.page===name));
   $$('.nav-links a').forEach(a=>a.classList.toggle('active',a.dataset.r===name));
   scrollTo({top:0,behavior:'instant'});
@@ -43,7 +43,7 @@ const words=['build','scan','deploy','verify','prove'];let wi=0;
 setInterval(()=>{wi=(wi+1)%words.length;$('#swap').innerHTML=`<span>${words[wi]}</span>`;},2200);
 
 /* live console simulation */
-const lines=[["t","$ releaselab deploy checkout-api"],["","→ cloning main@4f2a1c9"],["ok","✓ detected python 3.13 (requirements.txt)"],["","→ generating non-root image"],["ok","✓ image sha256:4f2a…91c built in 41s"],["k","→ scanning: 0 critical, 2 low"],["ok","✓ vulnerability gate passed"],["","→ canary 20% on checkout.releaselab.local"],["k","→ observing error rate & p95 latency"],["ok","✓ release check passed · promoted to 100%"]];
+const lines=[["t","$ releaselab deploy checkout-api"],["","→ cloning main@4f2a1c9"],["ok","✓ detected python 3.13 (requirements.txt)"],["","→ generating non-root image"],["ok","✓ image sha256:4f2a…91c built in 41s"],["k","→ scanning: 0 critical, 2 low"],["ok","✓ vulnerability gate passed"],["","→ rolling update on checkout-api.localtest.me"],["k","→ release check: 40 requests, error rate & p95"],["ok","✓ release check passed · now live"]];
 const stageAt=[0,1,5,7,9];
 function runConsole(){const log=$('#log'),st=$$('#stages .stage');log.innerHTML='';st.forEach(s=>s.className='stage');
   $('#ctag').className='tag run';$('#ctagt').textContent='Building';let i=0,req=0;

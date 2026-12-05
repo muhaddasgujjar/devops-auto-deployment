@@ -4,7 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Release Lab · Ship it. Prove it.</title>
-<meta name="description" content="Release Lab builds your repository, deploys it to Kubernetes and checks every release against real traffic, rolling back automatically when it misbehaves.">
+<meta name="description" content="Release Lab builds your repository, deploys it to Kubernetes and checks every release through its public address, rolling back automatically when it misbehaves.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Release Lab">
+<meta property="og:title" content="Release Lab · Ship it. Prove it.">
+<meta property="og:description" content="Bring a repository. Release Lab builds it, deploys it to Kubernetes, checks every release and rolls back automatically when it misbehaves.">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#18332f">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <!-- lab-portal: where the console is. "/" is right when the lab itself serves this site at /site/.
      lab-contact: an email address for access requests; empty sends people to sign in instead. -->
 <meta name="lab-portal" content="/">
@@ -60,9 +67,9 @@
     <div class="bg-grid"></div><div class="blob a"></div><div class="blob b"></div>
     <div class="wrap hero-grid">
       <div>
-        <span class="pill rv"><b>NEW</b> GitHub sign-in &amp; per-project roles</span>
+        <span class="pill rv"><b>NEW</b> Builds without a Dockerfile</span>
         <h1 class="rv d1">Bring your code.<br>We'll <span class="swap" id="swap"><span>build</span></span> it.</h1>
-        <p class="lead rv d2">Release Lab turns a repository into a running, verified deployment. Every release is checked against real traffic, and rolled back automatically when it misbehaves.</p>
+        <p class="lead rv d2">Release Lab turns a repository into a running, verified deployment. Every release is checked through its public address, and rolled back automatically when it misbehaves.</p>
         <div class="ctas rv d3">
           <a class="btn primary lg" href="/#/projects" data-lab="console">Deploy your first project <svg class="arrow"><use href="#arrow"/></svg></a>
           <a class="btn ghost lg" href="#/product">See how it works</a>
@@ -82,8 +89,8 @@
             <div class="stage"><b>Source</b><small>main@4f2a</small><span class="bar"></span></div>
             <div class="stage"><b>Build</b><small>python 3.13</small><span class="bar"></span></div>
             <div class="stage"><b>Scan</b><small>0 critical</small><span class="bar"></span></div>
-            <div class="stage"><b>Deploy</b><small>canary 20%</small><span class="bar"></span></div>
-            <div class="stage"><b>Verify</b><small>live traffic</small><span class="bar"></span></div>
+            <div class="stage"><b>Deploy</b><small>rolling update</small><span class="bar"></span></div>
+            <div class="stage"><b>Verify</b><small>40 requests</small><span class="bar"></span></div>
           </div>
           <div class="log mono" id="log"></div>
           <div class="c-metrics">
@@ -92,7 +99,7 @@
             <div class="c-metric"><small>P95 LATENCY</small><div>142ms</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#e5e1a6" stroke-width="1.6" points="0,12 10,10 20,13 30,9 40,11 50,10 60,12 70,9 80,11 90,10 100,11"/></svg></div>
           </div>
         </div>
-        <div class="floating f1"><span class="ic"><svg><use href="#undo"/></svg></span><div><b>Auto-rollback armed</b><span>restores last accepted digest</span></div></div>
+        <div class="floating f1"><span class="ic"><svg><use href="#undo"/></svg></span><div><b>Auto-rollback armed</b><span>restores the previous version</span></div></div>
       </div>
     </div>
     <div class="marquee" aria-label="Supported stacks">
@@ -109,8 +116,8 @@
       </div>
       <div class="cards">
         <article class="card tilt rv d1"><div class="ico"><svg><use href="#box"/></svg></div><h3>Builds without a Dockerfile</h3><p>Point at a repository. We detect the stack, generate a hardened non-root image, and pin every dependency.</p><a class="more" href="#/features">Build engine <svg><use href="#arrow"/></svg></a></article>
-        <article class="card tilt rv d2"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>Release checks on live traffic</h3><p>New versions get a slice of real traffic. Error rate, latency and readiness are measured before promotion.</p><a class="more" href="#/features">Release checks <svg><use href="#arrow"/></svg></a></article>
-        <article class="card tilt rv d3"><div class="ico"><svg><use href="#undo"/></svg></div><h3>Rollback that fixes itself</h3><p>When a release degrades, the last accepted version is restored through Git, so you can review every change.</p><a class="more" href="#/features">Recovery <svg><use href="#arrow"/></svg></a></article>
+        <article class="card tilt rv d2"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>Release checks on live traffic</h3><p>Each new version is tested through its public address. Error rate and latency must stay within your limits for it to stay live.</p><a class="more" href="#/features">Release checks <svg><use href="#arrow"/></svg></a></article>
+        <article class="card tilt rv d3"><div class="ico"><svg><use href="#undo"/></svg></div><h3>Rollback that fixes itself</h3><p>When a release fails its checks, the previous version is restored exactly, with the same image and settings, and you get the reason in plain language.</p><a class="more" href="#/features">Recovery <svg><use href="#arrow"/></svg></a></article>
       </div>
     </div>
   </section>
@@ -122,8 +129,8 @@
       <div class="steps" id="steps">
         <div class="step rv d1"><div class="num">01</div><h3>Connect</h3><p>Sign in with GitHub and pick a repository. Roles decide who can deploy.</p></div>
         <div class="step rv d2"><div class="num">02</div><h3>Build &amp; scan</h3><p>Stack detected, image built and scanned. Critical vulnerabilities stop the line.</p></div>
-        <div class="step rv d3"><div class="num">03</div><h3>Roll out</h3><p>A canary takes real traffic on your public address while the stable version keeps serving.</p></div>
-        <div class="step rv d4"><div class="num">04</div><h3>Verify or revert</h3><p>Metrics pass and it's promoted. Metrics fail and the last good version comes back.</p></div>
+        <div class="step rv d3"><div class="num">03</div><h3>Roll out</h3><p>A rolling update starts the new version. The old one keeps serving until the new pods pass their health checks.</p></div>
+        <div class="step rv d4"><div class="num">04</div><h3>Verify or revert</h3><p>The release check passes and it stays live. It fails and the previous version comes back.</p></div>
       </div>
     </div>
   </section>
@@ -133,7 +140,7 @@
       <div class="sec-head rv"><span class="eyebrow">The platform</span><h2>Everything between your repo and your users.</h2></div>
       <div class="bento">
         <article class="card rv">
-          <div class="ico"><svg><use href="#pulse"/></svg></div><h3>Canary analysis you can read</h3><p>Compare the candidate against the stable service, side by side, while the rollout is still running.</p>
+          <div class="ico"><svg><use href="#pulse"/></svg></div><h3>Release checks you can read</h3><p>Error rate and p95 latency, measured through the public address and compared with the limits you set.</p>
           <div class="viz">
             <svg class="chart" viewBox="0 0 600 150" preserveAspectRatio="none">
               <g stroke="#e0e6e1"><line x1="0" y1="37" x2="600" y2="37"/><line x1="0" y1="75" x2="600" y2="75"/><line x1="0" y1="112" x2="600" y2="112"/></g>
@@ -141,16 +148,16 @@
               <path class="line" stroke="#9fb3a8" d="M0 110 C60 104 100 112 150 106 S250 100 300 104 S420 98 480 102 S570 100 600 99"/>
               <path class="line l2" stroke="#176951" d="M0 118 C60 112 100 116 150 110 S250 106 300 108 S420 104 480 106 S570 103 600 102"/>
             </svg>
-            <div class="legend"><span><i class="x4"></i>Candidate p95</span><span><i class="x5"></i>Stable p95</span><span><i class="x6"></i>Rollback threshold</span></div>
+            <div class="legend"><span><i class="x4"></i>New version p95</span><span><i class="x5"></i>Previous version p95</span><span><i class="x6"></i>Your limit</span></div>
           </div>
         </article>
         <article class="card rv d1">
           <div class="ico"><svg><use href="#box"/></svg></div><h3>Stack detection</h3><p>Buildpack-style detection picks the right base image.</p>
           <div class="viz chips" id="chips"></div>
         </article>
-        <article class="card rv d1"><div class="ico"><svg><use href="#shield"/></svg></div><h3>Supply-chain evidence</h3><p>Digest, SBOM and vulnerability scan recorded with each release.</p></article>
-        <article class="card rv d2"><div class="ico"><svg><use href="#bell"/></svg></div><h3>Alerts that arrive</h3><p>A durable notification outbox, so alerts survive restarts.</p></article>
-        <article class="card rv d3"><div class="ico"><svg><use href="#list"/></svg></div><h3>Full audit trail</h3><p>Who deployed what, when, and which checks it passed.</p></article>
+        <article class="card rv d1"><div class="ico"><svg><use href="#shield"/></svg></div><h3>Supply-chain evidence</h3><p>Image digest and vulnerability scan recorded with every build. HIGH and CRITICAL findings stop it.</p></article>
+        <article class="card rv d2"><div class="ico"><svg><use href="#globe"/></svg></div><h3>A public address</h3><p>Each project gets its own routed address, checked after every change.</p></article>
+        <article class="card rv d3"><div class="ico"><svg><use href="#list"/></svg></div><h3>Full audit trail</h3><p>Who changed what on each project, and every build and deployment with its checks.</p></article>
       </div>
     </div>
   </section>
@@ -160,13 +167,13 @@
       <div class="stats rv" id="stats">
         <div class="stat"><div class="n" data-to="5">0</div><p>Pipeline stages, each with recorded evidence</p></div>
         <div class="stat"><div class="n" data-to="0">0<small>files</small></div><p>Dockerfiles you need to write</p></div>
-        <div class="stat"><div class="n" data-to="100"><small>%</small></div><p>Of rollbacks applied through reviewable Git commits</p></div>
+        <div class="stat"><div class="n" data-to="40">0<small>requests</small></div><p>Sent through the public address before a release stays live</p></div>
         <div class="stat"><div class="n" data-to="3">0<small>roles</small></div><p>Owner, developer and viewer on every project</p></div>
       </div>
     </div>
   </section>
 
-  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>Your next release,<br><em>with receipts.</em></h2><p>Connect a repository and watch it go live, checked against real traffic.</p></div><div class="ctas"><a class="btn light lg" href="/#/projects" data-lab="console">Start deploying <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn outline-light lg" href="#/docs">Read the docs</a></div></div></div>
+  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>Your next release,<br><em>with receipts.</em></h2><p>Connect a repository and watch it go live, checked before it stays live.</p></div><div class="ctas"><a class="btn light lg" href="/#/projects" data-lab="console">Start deploying <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn outline-light lg" href="#/docs">Read the docs</a></div></div></div>
 </div>
 
 <!-- ======================= PRODUCT ======================= -->
@@ -187,23 +194,23 @@
       </div>
     </div>
     <div class="split rev">
-      <div class="rv"><span class="eyebrow">Release checks</span><h3>Promotion is earned, not assumed.</h3><p>A candidate takes a measured share of traffic. If error rate, latency or readiness cross your thresholds, it never gets promoted, and you see exactly which metric failed.</p>
-        <ul class="ticks"><li><svg><use href="#check"/></svg>Candidate vs. stable comparison</li><li><svg><use href="#check"/></svg>Missing-telemetry detection, so silence isn't counted as success</li><li><svg><use href="#check"/></svg>Plain-language "what went wrong" summaries</li></ul></div>
+      <div class="rv"><span class="eyebrow">Release checks</span><h3>Promotion is earned, not assumed.</h3><p>Once the new version is running, Release Lab sends 40 requests through its public address. If error rate or p95 latency cross your limits, or nearly every answer is a refusal, the previous version comes back and you see exactly which number failed.</p>
+        <ul class="ticks"><li><svg><use href="#check"/></svg>Measured numbers and status codes kept with each deployment</li><li><svg><use href="#check"/></svg>Timeouts and refusals count against a release, so silence isn't success</li><li><svg><use href="#check"/></svg>Plain-language "what went wrong" summaries</li></ul></div>
       <div class="code rv d2 mono"><span class="c"># release check, recorded with build #42</span>
 <span class="k">candidate</span>:   sha256:4f2a…91c
-<span class="k">traffic</span>:     20% → 50% → 100%
-<span class="k">error_rate</span>:  <span class="s">0.00%</span>   (limit 1.0%)
-<span class="k">p95_latency</span>: <span class="s">142ms</span>   (limit 400ms)
+<span class="k">requests</span>:    40 via checkout-api.localtest.me
+<span class="k">error_rate</span>:  <span class="s">0.00%</span>   (limit 5%)
+<span class="k">p95_latency</span>: <span class="s">142ms</span>   (limit 1000ms)
 <span class="k">readiness</span>:   <span class="s">3/3 ready</span>
-<span class="k">verdict</span>:     <span class="s">PROMOTED</span> ✓</div>
+<span class="k">verdict</span>:     <span class="s">LIVE</span> ✓</div>
     </div>
     <div class="split">
-      <div class="rv"><span class="eyebrow">Recovery</span><h3>When a release goes bad after launch.</h3><p>Problems don't always show up in the first minutes. Release Lab keeps watching after promotion, opens an incident when errors persist, and restores the last accepted version through a Git commit you can review.</p>
-        <ul class="ticks"><li><svg><use href="#check"/></svg>Sustained error and latency detection</li><li><svg><use href="#check"/></svg>Durable incident history</li><li><svg><use href="#check"/></svg>Public address confirmed clean before it reports success</li></ul></div>
+      <div class="rv"><span class="eyebrow">Recovery</span><h3>When a release goes bad, it's undone.</h3><p>If a new version crashes, fails its health checks or fails its release check, Release Lab re-applies the previous version exactly as it was deployed, same image digest and same settings, and tells you why in plain language.</p>
+        <ul class="ticks"><li><svg><use href="#check"/></svg>Diagnoses like out of memory or crashing, with the app's log lines</li><li><svg><use href="#check"/></svg>Every deployment's manifest recorded, so a rollback is exact</li><li><svg><use href="#check"/></svg>Any earlier version is one Redeploy away</li></ul></div>
       <div class="panel tilt rv d2">
-        <div class="row"><span class="l"><span class="badge bad">Incident</span>Error rate 7.4% on search-api</span><span class="r">14:02</span></div>
+        <div class="row"><span class="l"><span class="badge bad">Failed</span>Error rate 7.4% on search-api</span><span class="r">14:02</span></div>
         <div class="row"><span class="l"><span class="badge warn">Action</span>Restoring sha256:91be…a03</span><span class="r">14:03</span></div>
-        <div class="row"><span class="l"><span class="badge good">Resolved</span>Public address healthy</span><span class="r">14:05</span></div>
+        <div class="row"><span class="l"><span class="badge good">Rolled back</span>Previous version serving</span><span class="r">14:05</span></div>
       </div>
     </div>
   </div>
@@ -223,9 +230,9 @@
     <div class="wrap">
       <div class="sec-head center rv"><span class="eyebrow">Under the hood</span><h2>Proven open-source, <em class="hl">wired together.</em></h2><p>No proprietary runtime. Release Lab orchestrates tools your team already trusts.</p></div>
       <div class="cards">
-        <article class="card tilt rv d1"><div class="ico"><svg><use href="#box"/></svg></div><h3>Kubernetes</h3><p>Self-hosted clusters run your workloads with resource limits per project.</p></article>
-        <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>GitOps with Argo</h3><p>Git owns desired state. Argo CD syncs it; Argo Rollouts promotes candidates.</p></article>
-        <article class="card tilt rv d3"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>Prometheus</h3><p>Retained metrics power release checks, alerts and post-launch recovery.</p></article>
+        <article class="card tilt rv d1"><div class="ico"><svg><use href="#box"/></svg></div><h3>Kubernetes</h3><p>Each project gets its own namespace, resource limits and network policy on a self-hosted cluster.</p></article>
+        <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>Your code, from Git</h3><p>Builds start from a branch of your repository and record the exact commit and image digest.</p></article>
+        <article class="card tilt rv d3"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>Trivy</h3><p>Every image is scanned before it can be deployed. HIGH and CRITICAL findings fail the build.</p></article>
       </div>
     </div>
   </section>
@@ -240,7 +247,7 @@
     <div class="toggle rv" id="billing"><span class="knob"></span><button class="on" data-b="m">Monthly</button><button data-b="y">Yearly · save 20%</button></div>
     <div class="prices x17">
       <article class="card price tilt rv d1"><span class="eyebrow">Starter</span><div class="amt" data-m="0" data-y="0">$0<small> / month</small></div><p>For side projects and evaluation.</p><ul><li><svg><use href="#check"/></svg>2 projects</li><li><svg><use href="#check"/></svg>Automatic builds &amp; scans</li><li><svg><use href="#check"/></svg>Release checks &amp; rollback</li><li><svg><use href="#check"/></svg>7-day evidence history</li></ul><a class="btn ghost x18" href="#/contact">Start free</a></article>
-      <article class="card price feat tilt rv d2"><span class="ribbon">MOST POPULAR</span><span class="eyebrow">Team</span><div class="amt" data-m="49" data-y="39">$49<small> / month</small></div><p>For teams shipping every day.</p><ul><li><svg><use href="#check"/></svg>Unlimited projects</li><li><svg><use href="#check"/></svg>GitHub sign-in &amp; project roles</li><li><svg><use href="#check"/></svg>Post-launch recovery &amp; incidents</li><li><svg><use href="#check"/></svg>Alerts &amp; notification outbox</li><li><svg><use href="#check"/></svg>90-day evidence history</li></ul><a class="btn light x18" href="#/contact">Start a trial <svg class="arrow"><use href="#arrow"/></svg></a></article>
+      <article class="card price feat tilt rv d2"><span class="ribbon">MOST POPULAR</span><span class="eyebrow">Team</span><div class="amt" data-m="49" data-y="39">$49<small> / month</small></div><p>For teams shipping every day.</p><ul><li><svg><use href="#check"/></svg>Unlimited projects</li><li><svg><use href="#check"/></svg>GitHub sign-in &amp; project roles</li><li><svg><use href="#check"/></svg>Plain-language failure diagnosis</li><li><svg><use href="#check"/></svg>Per-project resource limits</li><li><svg><use href="#check"/></svg>90-day evidence history</li></ul><a class="btn light x18" href="#/contact">Start a trial <svg class="arrow"><use href="#arrow"/></svg></a></article>
       <article class="card price tilt rv d3"><span class="eyebrow">Self-hosted</span><div class="amt">Custom</div><p>Run it on your own cluster.</p><ul><li><svg><use href="#check"/></svg>Everything in Team</li><li><svg><use href="#check"/></svg>Your Kubernetes, your data</li><li><svg><use href="#check"/></svg>Full audit trail export</li><li><svg><use href="#check"/></svg>Onboarding &amp; support</li></ul><a class="btn ghost x18" href="#/contact">Contact us</a></article>
     </div>
     <p class="note">Placeholder prices for design review. Final pricing to be confirmed.</p>
@@ -248,8 +255,8 @@
   <section class="block"><div class="wrap"><div class="sec-head center rv"><span class="eyebrow">FAQ</span><h2>Questions, answered.</h2></div>
     <div class="faq rv">
       <details class="q" open><summary>Do I need a Dockerfile?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>No. Release Lab detects your stack and generates a hardened image. If your repo already has a Dockerfile, we use it.</p></details>
-      <details class="q"><summary>What happens when a release check fails?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>The candidate is not promoted. The stable version keeps serving, and the deployment page explains which metric failed and by how much.</p></details>
-      <details class="q"><summary>How does rollback work after promotion?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>The recovery worker detects sustained errors or latency, opens an incident and writes the last accepted version back to Git. Argo syncs it, and the public address is checked before success is reported.</p></details>
+      <details class="q"><summary>What happens when a release check fails?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>The previous version is restored and serving again, and the deployment page explains which number failed and by how much. On a first deployment, the failed version is stopped.</p></details>
+      <details class="q"><summary>Can I go back to an older version?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>Yes. Every deployment records its image digest and settings. Press Redeploy on any earlier version and it's re-applied exactly as it was.</p></details>
       <details class="q"><summary>Can I run it on my own infrastructure?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>Yes. Release Lab is self-hosted on Kubernetes. The Self-hosted plan adds onboarding and support.</p></details>
     </div></div></section>
 </div>
@@ -280,6 +287,9 @@
 <div class="page" data-page="changelog">
   <section class="phero x14"><div class="bg-grid"></div><div class="wrap"><span class="eyebrow rv">Changelog</span><h1 class="rv d1 x15">What's new in <em class="hl">Release Lab.</em></h1></div></section>
   <div class="wrap"><div class="timeline">
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>Builds without a Dockerfile</h3><p>Python, Node.js and static sites build without a Dockerfile. The generated one is shown in the build log, and package managers are left out of the final image.</p></div>
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>Clearer failure explanations</h3><p>Failed health checks now show the app's own log lines, and common mistakes are named: a start command that exits, a missing web server, a host name the app rejects.</p></div>
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>Stricter release check</h3><p>A version that refuses nearly every request now fails its release check, even when nothing returns a server error.</p></div>
     <div class="entry rv"><time>DECEMBER 2026</time><h3>GitHub sign-in &amp; per-project roles</h3><p>Sign in with GitHub. Owners, developers and viewers get exactly the access they need on each project.</p></div>
     <div class="entry rv"><time>DECEMBER 2026</time><h3>Clean public address before rollback is reported</h3><p>Recovery now confirms your public address is healthy before marking an incident resolved.</p></div>
     <div class="entry rv"><time>NOVEMBER 2026</time><h3>Public addresses &amp; metric-based release checks</h3><p>Every project gets its own address. Release checks use measured error rate and latency.</p></div>
@@ -294,18 +304,24 @@
   <div class="wrap">
     <div class="values">
       <article class="card tilt rv d1"><div class="ico"><svg><use href="#shield"/></svg></div><h3>Evidence over assumptions</h3><p>A green checkmark should mean something. Every verdict we show is backed by recorded data.</p></article>
-      <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>Git is the source of truth</h3><p>Even automated rollbacks go through Git, so nothing changes where you can't see it.</p></article>
+      <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>Nothing changes unseen</h3><p>Every release records its commit, image digest, manifest and check results, so you can see what changed and why.</p></article>
       <article class="card tilt rv d3"><div class="ico"><svg><use href="#users"/></svg></div><h3>Clear for everyone</h3><p>Plain-language explanations, so a failed release makes sense to the whole team.</p></article>
       <article class="card tilt rv d4"><div class="ico"><svg><use href="#globe"/></svg></div><h3>Yours to run</h3><p>Self-hosted and built on open tools. Your code and data stay on your infrastructure.</p></article>
     </div>
   </div>
 </div>
 
+<!-- ======================= NOT FOUND ======================= -->
+<div class="page" data-page="notfound">
+  <section class="phero"><div class="bg-grid"></div><div class="wrap"><span class="eyebrow">404</span><h1>This page <em class="hl">isn't here.</em></h1><p>The link may be old or mistyped. Everything else is where you left it.</p>
+    <div class="ctas"><a class="btn primary lg" href="#/">Back to home <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn ghost lg" href="#/docs">Read the docs</a></div></div></section>
+</div>
+
 <!-- ======================= CONTACT ======================= -->
 <div class="page" data-page="contact">
   <section class="phero"><div class="bg-grid"></div><div class="wrap split x25">
-    <div><span class="eyebrow rv">Get started</span><h1 class="rv d1">Let's get your first project <em class="hl">live.</em></h1><p class="rv d2">Tell us a little about what you're shipping. We'll set up a workspace and walk through your first verified release with you.</p>
-      <ul class="ticks rv d3"><li><svg><use href="#check"/></svg>Guided setup on your cluster</li><li><svg><use href="#check"/></svg>First release check in under an hour</li><li><svg><use href="#check"/></svg>No credit card for the Starter plan</li></ul></div>
+    <div><span class="eyebrow rv">Get started</span><h1 class="rv d1">Let's get your first project <em class="hl">live.</em></h1><p class="rv d2">Tell us a little about what you're shipping. Once your GitHub account is allowed, you can sign in and deploy your first project yourself.</p>
+      <ul class="ticks rv d3"><li><svg><use href="#check"/></svg>Sign in with GitHub</li><li><svg><use href="#check"/></svg>Python, Node.js and static sites build without a Dockerfile</li><li><svg><use href="#check"/></svg>Every release checked before it stays live</li></ul></div>
     <form class="panel form rv d2" id="accessForm">
       <div class="two"><div><label for="n">Name</label><input id="n" required placeholder="Your name"></div><div><label for="e">Work email</label><input id="e" type="email" required placeholder="you@company.com"></div></div>
       <div><label for="s">Team size</label><select id="s"><option>Just me</option><option>2–10</option><option>11–50</option><option>50+</option></select></div>

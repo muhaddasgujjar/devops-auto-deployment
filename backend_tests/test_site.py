@@ -51,6 +51,20 @@ class SiteFilesTests(unittest.TestCase):
         self.assertTrue(all(a['href'] == '/#/projects' for a in console))
         self.assertIn(('meta', {'name': 'lab-portal', 'content': '/'}), self.tags)
 
+    def test_no_promises_that_belong_to_the_demo_app_only(self):
+        # Projects get a rolling update, a 40-request release check and a rollback that re-applies the previous
+        # version. Canary analysis and rollback through Git exist only for the Phase 1 demo app.
+        text = (self.html + (SITE / 'site.js').read_text(encoding='utf-8')).lower()
+        for claim in ('canary', 'through git', 'back to git', 'sbom', 'argo'):
+            self.assertNotIn(claim, text)
+
+    def test_unknown_routes_show_a_not_found_page_and_the_tab_has_an_icon(self):
+        self.assertIn('data-page="notfound"', self.html)
+        self.assertIn("?r:'notfound'", (SITE / 'site.js').read_text(encoding='utf-8'))
+        icon = [a['href'] for tag, a in self.tags if tag == 'link' and a.get('rel') == 'icon']
+        self.assertEqual(icon, ['favicon.svg'])
+        self.assertTrue((SITE / 'favicon.svg').is_file())
+
     def test_claims_only_the_stacks_the_lab_builds(self):
         script = (SITE / 'site.js').read_text(encoding='utf-8')
         for unsupported in ('"Go"', '"Java"', '"Ruby"', '"PHP"'):
@@ -71,6 +85,7 @@ class SiteServingTests(unittest.TestCase):
         self.assertIn("script-src 'self'", policy)
         self.assertIn("frame-ancestors 'none'", policy)
         self.assertEqual(self.client.get('/site/site.js').status_code, 200)
+        self.assertEqual(self.client.get('/site/favicon.svg').headers['content-type'], 'image/svg+xml')
         self.assertEqual(self.client.get('/site/site.css').headers['content-type'].split(';')[0], 'text/css')
 
     def test_bare_path_redirects_and_no_escape_from_the_folder(self):

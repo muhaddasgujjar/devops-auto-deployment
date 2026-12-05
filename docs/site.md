@@ -18,6 +18,13 @@ it at **`/site/`**. The console stays at `/`.
 - Another copy of the site can be served with `RELEASE_SITE_DIRECTORY=<folder>`.
 - Stacks are listed only if the lab builds them without a Dockerfile (Python, Node.js, static
   sites); anything else is "Any Dockerfile". Prices are placeholders.
+- **Claims match what projects get.** A project is deployed with a rolling update and a release
+  check of 40 requests through its public address; a failed release re-applies the previous
+  version. Canary analysis, Git-based recovery and alerts belong to the demo app, so the site
+  does not promise them for projects.
+- **Other pages.** Unknown `#/` routes show a not-found page. `favicon.svg` and Open Graph tags
+  give a tab icon and a share preview (title and description, no image).
+- The console's sign-in page links back to the site at `/site/`.
 
 The CI build context, the backend image (`/app/marketing/site`) and the service snapshot include
 the site.
