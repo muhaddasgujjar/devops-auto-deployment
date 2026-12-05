@@ -1,6 +1,6 @@
 from sqlalchemy import MetaData, create_engine, select, text
 
-HEAD = '0008_users'
+HEAD = '0009_project_secrets'
 
 
 class Database:
@@ -23,7 +23,7 @@ class Database:
                                              'notification_outbox', 'notification_events',
                                              'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
                                              'project_deployments', 'project_deployment_logs',
-                                             'users', 'project_members'])
+                                             'users', 'project_members', 'project_secrets'])
 
     def table(self, name):
         return self.metadata.tables[name]

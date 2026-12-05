@@ -71,6 +71,12 @@ class ProjectService:
             diff = {key: {'from': row[key], 'to': value} for key, value in changes.items() if row[key] != value}
             if not diff:
                 return row
+            if 'env' in diff:
+                secrets = self.t('project_secrets')
+                clash = sorted(set(changes['env']) & set(conn.scalars(select(secrets.c.name).where(
+                    secrets.c.project == slug, secrets.c.replaced_at.is_(None)))))
+                if clash:
+                    raise Conflict(f"{', '.join(clash)} already exist(s) as project secret(s); remove the secret first or use another name")
             version = row['version'] + 1
             conn.execute(self.t('project_settings').update().where(self.t('project_settings').c.slug == slug).values(
                 **{key: changes[key] for key in diff}, version=version, updated_by=actor,

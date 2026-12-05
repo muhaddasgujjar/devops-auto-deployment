@@ -117,7 +117,7 @@ Windows, then install offline in WSL. The installed backend is separate from the
 older CI/demo validation venv:
 
 ```powershell
-python -m pip download --no-deps --only-binary=:all: --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 --python-version 3.12 --implementation cp --abi cp312 -r requirements-backend-lock.txt -d output/backend-wheels
+python -m pip download --no-deps --only-binary=:all: --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none -r requirements-backend-lock.txt -d output/backend-wheels
 ```
 
 ```sh

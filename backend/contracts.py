@@ -159,7 +159,7 @@ def check_env(env):
         if RESERVED_ENV.match(name):
             raise ValueError(f'Environment variable {name!r} is reserved by the platform')
         if SECRET_LIKE.search(name):
-            raise ValueError(f'Environment variable {name!r} looks like a secret; secrets are not stored in project settings')
+            raise ValueError(f'Environment variable {name!r} looks like a secret; store it as a project secret instead, so it is encrypted and never shown again')
         if len(value) > 4096 or '\x00' in value:
             raise ValueError(f'Environment variable {name!r} value is too long or contains NUL')
     return env
@@ -259,6 +259,28 @@ class ProjectUpdate(ProjectFields):
 
 class ProjectArchive(Contract):
     expected_version: int = Field(ge=1)
+
+
+# Project secrets: names follow the environment variable rules; values are write-only.
+SecretName = Annotated[str, Field(pattern=r'^[A-Z_][A-Z0-9_]{0,63}$')]
+MAX_SECRET_BYTES = 16384
+
+
+def check_secret_name(name):
+    if RESERVED_ENV.match(name) or name == 'PORT':
+        raise ValueError(f'{name} is set by the platform and cannot be a secret')
+    return name
+
+
+class SecretSet(Contract):
+    value: str = Field(min_length=1)
+
+    @field_validator('value')
+    @classmethod
+    def storable(cls, value):
+        if len(value.encode()) > MAX_SECRET_BYTES or '\x00' in value:
+            raise ValueError(f'Secret values are at most {MAX_SECRET_BYTES} bytes and cannot contain NUL')
+        return value
 
 
 # Project builds: the builder service reports progress through these envelopes only.

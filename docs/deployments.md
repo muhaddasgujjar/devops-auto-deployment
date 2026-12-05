@@ -59,7 +59,8 @@ previous deployment exactly, with its own image and settings.
    nearly everyone (wrong check path, sign-in required, host name rejected) and the check fails. The error percentage and p95 latency must stay within the project's
    **max errors %** and **max p95 ms** (defaults: `/`, 5 %, 1000 ms). The measured numbers,
    status codes and verdict are stored with the deployment and shown in the portal.
-6. If a previous version was live, it is **restored** (state `rolled_back`). On a first
+6. If a previous version was live, it is **restored** (state `rolled_back`), with the exact
+   [secret](secrets.md) values it ran with. On a first
    deployment, the failed version is scaled to zero so it stops restarting.
 
 If the deploy worker stops reporting, the deployment is marked failed with a warning that the

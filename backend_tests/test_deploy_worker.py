@@ -1,4 +1,5 @@
 """Manifest rendering, rollout diagnosis and the deploy worker against a scripted kubectl."""
+import base64
 import json
 import unittest
 from pathlib import Path
@@ -71,6 +72,48 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest(deployment())[0])['kind'], 'List')
 
 
+SECRETS = {'DATABASE_URL': 'postgres://shop:hunter2-very-secret@db/shop', 'STRIPE_KEY': 'sk_live_0123456789'}
+
+
+def with_secrets(item, values=SECRETS, ids=None, **settings):
+    ids = ids or {name: f'id-{name.lower()}' for name in values}
+    return {**item, 'settings': {**item['settings'], 'secrets': ids, **settings}, 'secret_values': dict(values)}
+
+
+class SecretRenderTests(unittest.TestCase):
+    def test_secrets_reach_the_app_through_a_secret_object_not_the_pod_spec(self):
+        items = render(with_secrets(deployment()))
+        secret = next(x for x in items if x['kind'] == 'Secret')
+        self.assertTrue(secret['immutable'])
+        self.assertEqual(secret['metadata']['namespace'], 'rl-shop-api')
+        self.assertEqual({k: base64.b64decode(v).decode() for k, v in secret['data'].items()}, SECRETS)
+        container = next(x for x in items if x['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]
+        refs = {e['name']: e['valueFrom']['secretKeyRef'] for e in container['env'] if 'valueFrom' in e}
+        self.assertEqual(refs['DATABASE_URL'], {'name': secret['metadata']['name'], 'key': 'DATABASE_URL'})
+        self.assertNotIn('hunter2', json.dumps(next(x for x in items if x['kind'] == 'Deployment')))
+        self.assertEqual([e['name'] for e in container['env']], sorted(e['name'] for e in container['env']))
+
+    def test_digest_tracks_secret_versions_but_never_values(self):
+        base = manifest(with_secrets(deployment()))
+        self.assertIn(base64.b64encode(SECRETS['DATABASE_URL'].encode()).decode(), base[0], 'the applied text carries the value')
+        other_value = manifest(with_secrets(deployment(), {**SECRETS, 'DATABASE_URL': 'something else'}))
+        self.assertEqual(base[1], other_value[1], 'the recorded digest must not depend on a value')
+        new_version = manifest(with_secrets(deployment(), ids={'DATABASE_URL': 'id-2', 'STRIPE_KEY': 'id-stripe_key'}))
+        self.assertNotEqual(base[1], new_version[1])
+        self.assertNotEqual(render(with_secrets(deployment()))[3]['metadata']['name'],
+                            render(with_secrets(deployment(), ids={'DATABASE_URL': 'id-2', 'STRIPE_KEY': 'x'}))[3]['metadata']['name'],
+                            'a new value set gets a new Secret object, so pods of the old version keep their values')
+
+    def test_missing_values_are_refused(self):
+        item = with_secrets(deployment())
+        item['secret_values'] = {'DATABASE_URL': 'x'}
+        with self.assertRaises(ValueError):
+            render(item)
+
+    def test_no_secret_object_without_secrets(self):
+        self.assertNotIn('Secret', {x['kind'] for x in render(deployment())})
+
+
 class DiagnoseTests(unittest.TestCase):
     def cause(self, *pods):
         return diagnose({'items': list(pods)}, SETTINGS, IMAGE)
@@ -124,6 +167,8 @@ class Kubectl:
             return 0
         if 'scale' in args:
             on_line('deployment.apps/app scaled'); return 0
+        if 'delete' in args and 'secret' in args:
+            on_line('secret "app-secrets-old" deleted'); return 0
         raise AssertionError(f'unexpected kubectl {args}')
 
 
@@ -190,6 +235,66 @@ class DeployWorkerTests(unittest.TestCase):
                          'the previous version is re-rendered exactly, including its own settings')
         self.assertIn('previous version (deployment #3) was restored', api.final['failure_reason'])
         self.assertEqual(api.final['diagnosis']['cause'], 'not_ready')
+
+    def test_secret_values_never_leave_the_worker_in_logs_or_diagnosis(self):
+        crashing = [pod('app-1', ready=False, waiting='CrashLoopBackOff', restarts=3, terminated={'exitCode': 1, 'reason': 'Error'})]
+        kubectl = Kubectl(rollouts=[False], pods=[crashing],
+                          logs=['connecting to postgres://shop:hunter2-very-secret@db/shop', 'bad key sk_live_0123456789'])
+        outcome, api = self.run_deploy(kubectl, with_secrets(deployment()))
+        self.assertEqual(outcome, 'failed')
+        sent = json.dumps(api.events)
+        for value in SECRETS.values():
+            self.assertNotIn(value, sent)
+        self.assertIn('app> connecting to [secret]', api.lines)
+        self.assertEqual(api.final['diagnosis']['logs'][-1], 'bad key [secret]')
+        self.assertIn('secrets DATABASE_URL, STRIPE_KEY', ' '.join(api.lines))
+
+    def test_live_version_removes_secret_objects_of_older_versions(self):
+        kubectl = Kubectl()
+        outcome, _ = self.run_deploy(kubectl, with_secrets(deployment()))
+        self.assertEqual(outcome, 'live')
+        delete = next(c for c in kubectl.commands if ' delete secret ' in c)
+        tag = kind(kubectl.applied[0], 'Secret')['metadata']['labels']['release-lab/secrets']
+        self.assertIn(f'release-lab/secrets,release-lab/secrets notin ({tag})', delete)
+        plain = Kubectl()
+        self.run_deploy(plain, deployment())
+        self.assertFalse(any(' delete ' in c for c in plain.commands), 'nothing to prune when no version used secrets')
+
+    def test_rollback_restores_the_previous_secret_values(self):
+        item = with_secrets(deployment(previous=True), {'DATABASE_URL': 'new-database-url'})
+        item['previous'] = {**item['previous'], 'settings': {**item['previous']['settings'], 'secrets': {'DATABASE_URL': 'id-old'}},
+                            'secret_values': {'DATABASE_URL': 'old-database-url'}}
+        kubectl = Kubectl(rollouts=[False, True], pods=[[pod('app-1', ready=False)]])
+        outcome, api = self.run_deploy(kubectl, item)
+        self.assertEqual(outcome, 'rolled_back')
+        restored = kind(kubectl.applied[1], 'Secret')
+        self.assertEqual(base64.b64decode(restored['data']['DATABASE_URL']).decode(), 'old-database-url')
+        delete = next(c for c in kubectl.commands if ' delete secret ' in c)
+        self.assertIn(restored['metadata']['labels']['release-lab/secrets'], delete, 'the restored version keeps its secrets')
+
+    def test_stale_progress_deadline_from_a_failed_rollout_does_not_fail_the_restore(self):
+        class Stale(Kubectl):
+            """After a failed rollout, the restore's first status check still reports the old deadline condition."""
+            stale = 1
+            def run(inner, args, *, on_line, **kw):
+                if 'rollout' in args and len(inner.applied) == 2 and inner.stale:
+                    inner.stale -= 1
+                    on_line('error: deployment "app" exceeded its progress deadline'); return 1
+                return super().run(args, on_line=on_line, **kw)
+        kubectl = Stale(rollouts=[False, True], pods=[[pod('app-1', ready=False)]])
+        outcome, api = self.run_deploy(kubectl, deployment(previous=True))
+        self.assertEqual((outcome, kubectl.stale), ('rolled_back', 0), 'the stale answer was seen, then waited out')
+        self.assertIn('waiting for it to pick up this one', ' '.join(api.lines))
+        self.assertIn('was restored and is serving', api.final['failure_reason'])
+
+    def test_unrestorable_previous_version_is_left_running(self):
+        item = deployment()
+        item['previous_id'] = 'dep-0'   # a live version exists, but the API could not hand over its secrets
+        kubectl = Kubectl(rollouts=[False], pods=[[pod('app-1', ready=False)]])
+        outcome, api = self.run_deploy(kubectl, item)
+        self.assertEqual(outcome, 'failed')
+        self.assertFalse(any(' scale ' in c for c in kubectl.commands), 'old pods still serving must not be scaled away')
+        self.assertIn('could not be restored automatically', api.final['failure_reason'])
 
     def test_failed_restore_is_reported_as_needing_attention(self):
         outcome, api = self.run_deploy(Kubectl(rollouts=[False, False], pods=[[pod('app-1', ready=False)]]), deployment(previous=True))

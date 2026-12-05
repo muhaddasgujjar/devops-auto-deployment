@@ -13,8 +13,10 @@ TABLES = ('projects', 'environments', 'builds', 'artifacts', 'releases', 'analys
           'observations', 'incoming_events', 'audit', 'alembic_version', 'recoveries', 'health_windows', 'recovery_events',
           'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events',
           'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
-          'project_deployments', 'project_deployment_logs', 'users', 'project_members')
+          'project_deployments', 'project_deployment_logs', 'users', 'project_members', 'project_secrets')
 UPDATES = {
+    # Secret values are immutable: the runtime may only mark a row as replaced.
+    'project_secrets': ('replaced_by', 'replaced_at'),
     'users': ('login', 'name', 'avatar_url', 'last_login_at'),
     'project_members': ('role', 'added_by', 'added_at', 'updated_at', 'removed_at'),
     'project_deployments': ('state', 'manifest_sha256', 'diagnosis', 'failure_stage', 'failure_reason', 'deployer', 'lease_id',

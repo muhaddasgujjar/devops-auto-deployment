@@ -1,4 +1,5 @@
 """Per-project Kubernetes resources and plain-language diagnosis of failed rollouts. Pure functions."""
+import base64
 import hashlib
 import json
 
@@ -13,16 +14,28 @@ def public_host(slug, ingress):
     return f"{slug}.{ingress['base_domain']}"
 
 
-def render(deployment, ingress=None):
+def secret_tag(ids):
+    """Short name suffix for one set of secret versions; any changed value gives a new Secret object."""
+    return hashlib.sha256(json.dumps(ids, sort_keys=True).encode()).hexdigest()[:12] if ids else None
+
+
+def render(deployment, ingress=None, redact=False):
     """Resources for one project version. Deterministic: the same deployment and ingress settings always render identically.
 
-    ingress (optional): {'class_name', 'base_domain', 'controller_namespace', 'controller_labels'} gives the project a public host."""
+    ingress (optional): {'class_name', 'base_domain', 'controller_namespace', 'controller_labels'} gives the project a public host.
+    Secrets: settings['secrets'] pins {name: version id}; deployment['secret_values'] holds the plaintext the deployer received.
+    redact=True renders version ids in place of values, for a digest that cannot be used to guess a secret."""
     slug, number, settings = deployment['project'], deployment['number'], deployment['settings']
     ns, port = namespace_for(slug), settings['port']
     selector = {'app.kubernetes.io/name': slug}
     labels = {**selector, 'app.kubernetes.io/managed-by': MANAGED}
     env = dict(settings.get('env') or {})
     env.setdefault('PORT', str(port))   # many frameworks read PORT; an explicit project value wins
+    secret_ids, tag = dict(settings.get('secrets') or {}), secret_tag(settings.get('secrets'))
+    if secret_ids and not redact and set(deployment.get('secret_values') or {}) != set(secret_ids):
+        raise ValueError('The values of the secrets pinned by this deployment were not supplied')
+    env_list = [{'name': k, 'value': v} for k, v in env.items()] + [
+        {'name': k, 'valueFrom': {'secretKeyRef': {'name': f'app-secrets-{tag}', 'key': k}}} for k in secret_ids]
     cpu, memory, replicas = settings['cpu_millicores'], settings['memory_mib'], settings['replicas']
     # Probes send Host: localhost instead of the pod's changing IP, which frameworks with host checks
     # (Django ALLOWED_HOSTS, Rails host authorization) reject with 400 although the app is healthy.
@@ -40,6 +53,10 @@ def render(deployment, ingress=None):
         {'apiVersion': 'v1', 'kind': 'LimitRange', 'metadata': {'name': 'defaults', 'namespace': ns, 'labels': labels},
          'spec': {'limits': [{'type': 'Container', 'default': {'cpu': '100m', 'memory': '64Mi'},
                               'defaultRequest': {'cpu': '25m', 'memory': '32Mi'}}]}},
+        *([{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque', 'immutable': True,
+            'metadata': {'name': f'app-secrets-{tag}', 'namespace': ns, 'labels': {**labels, 'release-lab/secrets': tag}},
+            'data': {k: base64.b64encode((f'version:{v}' if redact else deployment['secret_values'][k]).encode()).decode()
+                     for k, v in sorted(secret_ids.items())}}] if secret_ids else []),
         {'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels},
          'automountServiceAccountToken': False},
         {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': 'app', 'namespace': ns, 'labels': labels,
@@ -54,7 +71,7 @@ def render(deployment, ingress=None):
                       'containers': [{
                           'name': 'app', 'image': deployment['image'], 'imagePullPolicy': 'IfNotPresent',
                           'ports': [{'name': 'http', 'containerPort': port}],
-                          'env': [{'name': k, 'value': v} for k, v in sorted(env.items())],
+                          'env': sorted(env_list, key=lambda item: item['name']),
                           'startupProbe': probe(settings['health_path'], periodSeconds=2, failureThreshold=45),
                           'readinessProbe': probe(settings['readiness_path'], periodSeconds=5, failureThreshold=3),
                           'livenessProbe': probe(settings['health_path'], periodSeconds=10, failureThreshold=3),
@@ -80,9 +97,11 @@ def render(deployment, ingress=None):
 
 
 def manifest(deployment, ingress=None):
-    document = {'apiVersion': 'v1', 'kind': 'List', 'items': render(deployment, ingress)}
-    text = json.dumps(document, sort_keys=True, separators=(',', ':'))
-    return text, hashlib.sha256(text.encode()).hexdigest()
+    """(text to apply, digest to record). The digest covers the redacted rendering: it changes with any secret version,
+    but never depends on a secret's value."""
+    dump = lambda redact: json.dumps({'apiVersion': 'v1', 'kind': 'List', 'items': render(deployment, ingress, redact)},
+                                     sort_keys=True, separators=(',', ':'))
+    return dump(False), hashlib.sha256(dump(True).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------- diagnosis

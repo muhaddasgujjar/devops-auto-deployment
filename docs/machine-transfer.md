@@ -93,7 +93,7 @@ by reviewed configuration rather than killing unknown processes.
    musl wheels, then copy them to the agent as in [backend CI](backend-hardening.md):
 
    ```sh
-   python3 -m pip download --only-binary=:all: --require-hashes --platform musllinux_1_2_x86_64 --python-version 3.12 --implementation cp --abi cp312 -r requirements-backend-musl.lock -d output/backend-musl-wheels
+   python3 -m pip download --only-binary=:all: --require-hashes --platform musllinux_1_2_x86_64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none -r requirements-backend-musl.lock -d output/backend-musl-wheels
    ```
 
    Do not regenerate `backend-wheel-lock.json` to make a mismatched download pass.

@@ -127,7 +127,7 @@ The exact image base and package wheels are pinned in `backend-versions.json`,
 Linux/musl Python 3.12 wheelhouse from Windows:
 
 ```powershell
-python -m pip download --no-deps --require-hashes --only-binary=:all: --platform musllinux_1_2_x86_64 --platform musllinux_1_1_x86_64 --python-version 3.12 --implementation cp --abi cp312 -r requirements-backend-musl.lock -d output/backend-musl-wheels
+python -m pip download --no-deps --require-hashes --only-binary=:all: --platform musllinux_1_2_x86_64 --platform musllinux_1_1_x86_64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none -r requirements-backend-musl.lock -d output/backend-musl-wheels
 ```
 
 The existing CI agent's cache is `/opt/release-backend-wheels`, copied by the

@@ -15,7 +15,17 @@ from urllib.parse import urlsplit
 import httpx
 
 from backend.build_worker import LeaseLost, Reporter, Runner, remove_tree
-from backend.deploy_manifests import diagnose, evaluate, manifest, namespace_for, public_host
+from backend.deploy_manifests import diagnose, evaluate, manifest, namespace_for, public_host, secret_tag
+
+
+def masks(*value_maps):
+    """Strings to hide from logs: each secret value, and each longer line of a multi-line value (keys, certificates).
+    Very short values are skipped: hiding every "1" or "on" would make logs unreadable and protects nothing."""
+    found = set()
+    for values in value_maps:
+        for value in (values or {}).values():
+            found.update(x for x in [value, *value.splitlines()] if len(x.strip()) >= 4)
+    return sorted(found, key=len, reverse=True)
 
 DEFAULTS = {'kubectl': 'kubectl', 'kubeconfig': None, 'context': None, 'progress_seconds': 180,
             'stability_seconds': 15, 'command_timeout': 60, 'idle_seconds': 3,
@@ -134,7 +144,7 @@ class DeployWorker:
             lines = []
             previous = ['--previous'] if failing['kind'] in ('crashing', 'out_of_memory') else []
             self.run(report, self.kubectl('-n', namespace, 'logs', failing['pod'], '-c', 'app', *previous, '--tail=30'), capture=lines, quiet=True)
-            found['logs'] = lines[-30:]
+            found['logs'] = [report.mask(line) for line in lines[-30:]]
         for problem in found['problems'][:5]:
             report.log('error', f"{problem['pod']}: {problem['kind'].replace('_', ' ')} — {problem['message']}")
         for line in found.get('logs', []):
@@ -143,12 +153,28 @@ class DeployWorker:
         return found
 
     def rollout(self, report, namespace):
-        try:
-            return self.run(report, self.kubectl('-n', namespace, 'rollout', 'status', 'deployment/app',
-                                                 f"--timeout={self.config['progress_seconds']}s"),
-                            timeout=self.config['progress_seconds'] + 30) == 0
-        except TimeoutError:
-            return False
+        """Wait up to progress_seconds for the rollout. A Deployment whose previous rollout failed keeps its
+        'exceeded its progress deadline' condition until the controller sees progress again, so right after a new
+        apply (or a restore) kubectl can report that stale condition at once: keep waiting within our own budget."""
+        budget = self.config['progress_seconds']
+        deadline, attempt = time.monotonic() + budget, 0
+        while True:
+            remaining = max(1, round(deadline - time.monotonic()))
+            output = []
+            try:
+                code = self.run(report, self.kubectl('-n', namespace, 'rollout', 'status', 'deployment/app', f'--timeout={remaining}s'),
+                                timeout=remaining + 30, capture=output, quiet=attempt > 0)
+            except TimeoutError:
+                return False
+            if code == 0:
+                return True
+            if 'exceeded its progress deadline' not in ' '.join(output) or deadline - time.monotonic() < 5:
+                return False
+            if attempt == 0:
+                report.log('system', 'Kubernetes still shows the earlier rollout as stuck; waiting for it to pick up this one ...')
+            attempt += 1
+            self.sleep(3)
+            report.tick()
 
     def stable(self, report, namespace, number):
         """After the rollout completes, pods must stay ready without restarting for a short window."""
@@ -186,6 +212,22 @@ class DeployWorker:
             return False
         return self.settled(report, deployment['project'], previous['settings']) if self.config['ingress'] else True
 
+    def prune_secrets(self, report, namespace, settings, other, stage):
+        """Delete Secret objects of versions that no longer serve, keeping those of `settings`. Each earlier version was
+        pruned when it went live, so only the other version involved here (`other`) can have left one behind.
+        A failure leaves an unused object, never a broken app."""
+        if not settings.get('secrets') and not (other or {}).get('secrets'):
+            return
+        tag = secret_tag(settings.get('secrets'))
+        selector = 'release-lab/secrets' + (f',release-lab/secrets notin ({tag})' if tag else '')
+        try:
+            code = self.run(report, self.kubectl('-n', namespace, 'delete', 'secret', '-l', selector, '--ignore-not-found'), quiet=True)
+        except TimeoutError:
+            code = None
+        if code != 0:
+            report.log('warning', 'Old secret objects could not be removed from the namespace; they are unused and can be deleted later.',
+                       stage=stage)
+
     def settled(self, report, slug, settings, needed=10):
         """After a restore, terminating pods of the failed version can still receive traffic for a few seconds.
         Only report the previous version as serving once the public address answers cleanly several times in a row."""
@@ -207,12 +249,14 @@ class DeployWorker:
                           stage='applying', stages=('verifying',))
         workdir = Path(tempfile.mkdtemp(prefix='release-deploy-'))
         report.hidden = [str(workdir)]
+        report.secrets = masks(deployment.get('secret_values'), (deployment.get('previous') or {}).get('secret_values'))
         namespace = namespace_for(deployment['project'])
         try:
             try:
                 settings = deployment['settings']
                 report.log('system', f"Deploying {deployment['image']} to namespace {namespace}: {settings['replicas']} replica(s), "
-                                     f"port {settings['port']}, {settings['cpu_millicores']}m CPU, {settings['memory_mib']} MiB.")
+                                     f"port {settings['port']}, {settings['cpu_millicores']}m CPU, {settings['memory_mib']} MiB"
+                                     + (f", secrets {', '.join(sorted(settings['secrets']))}." if settings.get('secrets') else '.'))
                 ok, digest = self.apply(report, deployment, workdir, 'desired')
                 if not ok:
                     code, output = self.last_apply
@@ -236,6 +280,7 @@ class DeployWorker:
                 else:
                     report.log('warning', 'No ingress is configured for this deployer: the app is reachable only inside the cluster '
                                           'and the release check was skipped.')
+                self.prune_secrets(report, namespace, settings, (deployment.get('previous') or {}).get('settings'), 'verifying')
                 report.log('system', f"Deployment #{deployment['number']} is live: build #{deployment['build_number']} serving in {namespace}"
                                      + (f' at {url}.' if url else '.'), stage='finished')
                 report.state('live', url=url, checks=checks)
@@ -245,11 +290,16 @@ class DeployWorker:
                 if failure.stage == 'verifying' and deployment.get('previous'):
                     if self.restore(report, deployment, namespace, workdir):
                         reason += f" The previous version (deployment #{deployment['previous']['number']}) was restored and is serving."
+                        self.prune_secrets(report, namespace, deployment['previous']['settings'], settings, 'rollback')
                         report.log('warning', reason, stage='finished')
                         report.state('rolled_back', failure_stage=failure.stage, failure_reason=reason[:800], diagnosis=failure.diagnosis,
                                      checks=failure.checks)
                         return 'rolled_back'
                     reason += ' Restoring the previous version also failed; the project needs attention.'
+                elif failure.stage == 'verifying' and deployment.get('previous_id'):
+                    # The previous version exists but could not be handed over (its secrets are unreadable). Old pods that
+                    # are still serving keep serving: a stuck rolling update never removes them, so do not scale anything.
+                    reason += ' The previous version could not be restored automatically; the project needs attention.'
                 elif failure.stage == 'verifying':
                     self.run(report, self.kubectl('-n', namespace, 'scale', 'deployment/app', '--replicas=0'))
                     reason += ' This was the first deployment, so it was scaled to zero to stop it restarting.'

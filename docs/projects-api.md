@@ -39,8 +39,9 @@ Browser sessions use the existing cookie, `Origin` and `X-CSRF-Token` rules for 
 | `env` | `{}` | Up to 50 `UPPER_SNAKE_CASE` names, values up to 4096 characters |
 
 `env` is stored in plain text. Names that look like secrets (`PASSWORD`, `SECRET`, `TOKEN`,
-`API_KEY`, `PRIVATE_KEY`, `CREDENTIAL`) are rejected until a secret store exists. Platform
-names (`APP_REVISION`, `DEMO_MODE`, `KUBERNETES_*`) are reserved.
+`API_KEY`, `PRIVATE_KEY`, `CREDENTIAL`) are rejected: store those as encrypted
+[project secrets](secrets.md) instead. Platform names (`APP_REVISION`, `DEMO_MODE`, `KUBERNETES_*`)
+are reserved, and a name cannot be both a plain variable and a secret.
 
 ## Behaviour
 

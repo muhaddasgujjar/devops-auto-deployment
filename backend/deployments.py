@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.builds import BuildNotFound
 from backend.projects import ProjectNotFound
+from backend.secrets_store import SecretService, SecretsUnavailable, SecretUnreadable
 from backend.service import Conflict
 
 ACTIVE = ('queued', 'applying', 'verifying')
@@ -29,6 +30,7 @@ def public(row):
 class DeploymentService:
     def __init__(self, service):
         self.db, self.t = service.db, service.t
+        self.secrets = SecretService(service)
 
     def _settings(self, conn, slug, lock=False):
         table = self.t('project_settings')
@@ -82,16 +84,19 @@ class DeploymentService:
                 if active is not None:
                     raise Conflict(f'Deployment #{active} is still in progress for this project; wait for it to finish')
                 live = self._live(conn, slug)
-                if live and live['build_id'] == build['id'] and live['settings_version'] == settings['version']:
-                    raise Conflict(f'Build #{build_number} with the current settings is already live')
+                # Pin the exact secret versions: a later change or rollback never silently swaps values under this deployment.
+                secret_ids = self.secrets.current_ids(conn, slug)
+                if (live and live['build_id'] == build['id'] and live['settings_version'] == settings['version']
+                        and (live['settings'].get('secrets') or {}) == secret_ids):
+                    raise Conflict(f'Build #{build_number} with the current settings and secrets is already live')
                 number = (conn.scalar(select(func.max(table.c.number)).where(table.c.project == slug)) or 0) + 1
                 item = {'id': str(uuid.uuid4()), 'project': slug, 'number': number, 'build_id': build['id'], 'build_number': build_number,
-                        'image': build['image'], 'state': 'queued', 'settings': {k: settings[k] for k in SETTINGS},
+                        'image': build['image'], 'state': 'queued', 'settings': {**{k: settings[k] for k in SETTINGS}, 'secrets': secret_ids},
                         'settings_version': settings['version'], 'previous_id': live['id'] if live else None,
                         'requested_by': actor, 'log_lines': 0}
                 conn.execute(table.insert().values(**item))
                 self._log(conn, item, [('queued', 'system', f"Deployment #{number} of build #{build_number} queued by {actor} "
-                                        f"(settings v{settings['version']}, {settings['replicas']} replica(s), port {settings['port']})."
+                                        f"(settings v{settings['version']}, {len(secret_ids)} secret(s), {settings['replicas']} replica(s), port {settings['port']})."
                                         + (f" Currently live: deployment #{live['number']} (build #{live['build_number']})." if live else ' First deployment.'))])
                 conn.execute(table.update().where(table.c.id == item['id']).values(log_lines=item['log_lines']))
                 conn.execute(self.t('project_audit').insert().values(project=slug, action='deploy_requested', version=settings['version'],
@@ -135,12 +140,29 @@ class DeploymentService:
             if row is None:
                 return None
             item, lease = dict(row), str(uuid.uuid4())
+            try:
+                values = self.secrets.reveal(conn, item['settings'].get('secrets') or {})
+            except (SecretsUnavailable, SecretUnreadable) as error:
+                reason = f'{error}. Nothing was deployed.'
+                self._log(conn, item, [('applying', 'error', reason)])
+                conn.execute(table.update().where(table.c.id == item['id']).values(state='failed', failure_stage='applying',
+                             failure_reason=reason[:800], deployer=actor, started_at=now, finished_at=now, log_lines=item['log_lines']))
+                return None
             self._log(conn, item, [('applying', 'system', 'Picked up by the deploy worker.')])
             conn.execute(table.update().where(table.c.id == item['id']).values(state='applying', deployer=actor, lease_id=lease,
                          lease_until=now + timedelta(seconds=LEASE_SECONDS), started_at=now, log_lines=item['log_lines']))
             claimed = self._get(conn, item['project'], item['number'])
+            claimed['secret_values'] = values
             previous = conn.execute(select(table.c.number, table.c.build_number, table.c.image, table.c.settings).where(table.c.id == item['previous_id'])).mappings().first() if item['previous_id'] else None
             claimed['previous'] = dict(previous) if previous else None
+            if previous:
+                try:
+                    claimed['previous']['secret_values'] = self.secrets.reveal(conn, previous['settings'].get('secrets') or {})
+                except (SecretsUnavailable, SecretUnreadable) as error:
+                    # Without its secrets the previous version cannot be restored as it was; say so instead of restoring it wrongly.
+                    claimed['previous'] = None
+                    self._log(conn, claimed, [('applying', 'warning', f'{error}; automatic rollback is not possible for this deployment.')])
+                    conn.execute(table.update().where(table.c.id == item['id']).values(log_lines=claimed['log_lines']))
             return claimed
 
     def event(self, deployment_id, envelope, actor):

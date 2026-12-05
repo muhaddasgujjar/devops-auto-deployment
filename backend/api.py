@@ -13,7 +13,8 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
-                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate)
+                               ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate,
+                               SecretName, SecretSet, check_secret_name)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
@@ -22,6 +23,7 @@ from backend.projects import ProjectNotFound, ProjectService
 from backend.builds import BuildNotFound, BuildService
 from backend.deployments import DeploymentNotFound, DeploymentService
 from backend.accounts import AccountService, Identity
+from backend.secrets_store import SecretNotFound, SecretService, SecretsUnavailable
 from backend.github_auth import mount_github
 
 
@@ -222,6 +224,37 @@ def create_app(settings=None, github_transport=None):
         allowed(request, ident, slug, 'own')
         return accounts(request).remove_member(slug, login, ident)
 
+    @app.exception_handler(SecretNotFound)
+    async def secret_not_found(request, exc):
+        return JSONResponse(status_code=404, content={'detail': 'Secret not found'})
+
+    @app.exception_handler(SecretsUnavailable)
+    async def secrets_unavailable(request, exc):
+        return JSONResponse(status_code=503, content={'detail': str(exc)})
+
+    def secret_name(name):
+        try:
+            return check_secret_name(name)
+        except ValueError as error:
+            raise HTTPException(422, [{'field': 'name', 'message': str(error)}])
+
+    # Values are write-only: no route returns one. Viewers see names and who changed them last.
+    @app.get('/projects/{slug}/secrets')
+    def project_secrets(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
+        return SecretService(request.app.state.service).list(slug)
+
+    @app.put('/projects/{slug}/secrets/{name}')
+    async def set_secret(slug: ProjectSlug, name: SecretName, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'develop')
+        envelope = parse(await body(request), SecretSet)
+        return await run_in_threadpool(SecretService(request.app.state.service).put, slug, secret_name(name), envelope.value, ident.actor)
+
+    @app.post('/projects/{slug}/secrets/{name}/remove')
+    def remove_secret(request: Request, slug: ProjectSlug, name: SecretName, ident=Depends(person)):
+        allowed(request, ident, slug, 'develop')
+        return SecretService(request.app.state.service).remove(slug, name, ident.actor)
+
     @app.get('/users', dependencies=[Depends(admin)])
     def users(request: Request):
         return [{k: u[k] for k in ('login', 'name', 'avatar_url', 'created_at', 'last_login_at')} for u in accounts(request).list_users()]
@@ -314,7 +347,7 @@ def create_app(settings=None, github_transport=None):
             json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
             return contract.model_validate_json(raw)
         except ValidationError as error:
-            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive):
+            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive, SecretSet):
                 # People fix these by hand: name each field and rule, never echo submitted values.
                 raise HTTPException(422, [{'field': '.'.join(str(p) for p in item['loc']) or 'body',
                                            'message': item['msg'].removeprefix('Value error, ')}

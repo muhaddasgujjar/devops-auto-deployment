@@ -22,6 +22,7 @@ pipeline, and configuration in this repository are project-authored.
 | PostgreSQL / official image | Durable release/evidence state | [Upstream license](https://www.postgresql.org/about/licence/) |
 | Uvicorn | Local API process | [Upstream license](https://github.com/encode/uvicorn/blob/main/LICENSE.md) |
 | HTTPX | Authenticated CLI and HTTP acceptance client | [Upstream license](https://github.com/encode/httpx/blob/master/LICENSE.md) |
+| cryptography (with cffi, pycparser) | AES-256-GCM encryption of project secrets | [Upstream license](https://github.com/pyca/cryptography/blob/main/LICENSE) |
 
 Selected versions are in `versions.json` and `backend-versions.json`; backend
 Python packages are pinned in `requirements-backend-lock.txt`, including transitive

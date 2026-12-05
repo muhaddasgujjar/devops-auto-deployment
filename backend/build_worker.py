@@ -124,9 +124,15 @@ class Reporter:
         self.path = path or f"/builder/builds/{build['id']}/events"
         self.buffer, self.last, self.cancel_requested, self.stage, self.stages = [], time.monotonic(), False, stage, stages
         self.hidden = []   # host paths that must never appear in user-visible logs
+        self.secrets = []  # secret values an app might print; replaced before anything leaves the worker
+
+    def mask(self, line):
+        for value in self.secrets:
+            line = line.replace(value, '[secret]')
+        return line
 
     def log(self, stream, line, stage=None):
-        line = clean(line)
+        line = self.mask(clean(self.mask(line)))   # before and after truncation, so a cut value is not half shown
         for path in self.hidden:
             line = line.replace(path, '<workspace>').replace(path.replace('\\', '/'), '<workspace>')
         self.buffer.append({'stage': stage or self.stage, 'stream': stream, 'line': line or ' '})

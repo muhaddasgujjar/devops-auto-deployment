@@ -17,6 +17,8 @@ class Settings:
     max_body_bytes: int = 1_048_576
     # Optional GitHub sign-in: see check_github() for the accepted keys.
     github: dict | None = None
+    # Optional project secrets encryption keys: see backend.secrets_store.check_config().
+    secrets: dict | None = None
 
     def __post_init__(self):
         if not self.database_url.startswith('postgresql+psycopg://'):
@@ -28,6 +30,9 @@ class Settings:
             raise ValueError('A separate callback secret of at least 32 characters is required')
         if self.github is not None:
             check_github(self.github)
+        if self.secrets is not None:
+            from backend.secrets_store import check_config
+            check_config(self.secrets)
 
 
 LOGIN = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$')
