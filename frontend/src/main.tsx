@@ -126,7 +126,7 @@ function MonitoringView({data}: {data: Data}) {
 
 // ---------------------------------------------------------------- Projects (settings only; no build/deploy yet)
 
-type FormState = { slug: string; display_name: string; repository_url: string; branch: string; port: string; health_path: string; readiness_path: string;
+type FormState = { slug: string; display_name: string; repository_url: string; branch: string; root_directory: string; start_command: string; port: string; health_path: string; readiness_path: string;
   replicas: string; cpu_millicores: string; memory_mib: string; check_path: string; max_error_percent: string; max_p95_ms: string;
   env: { name: string; value: string }[] };
 type FieldErrors = Record<string, string | string[] | undefined>;
@@ -192,6 +192,8 @@ function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { ses
     <fieldset><legend>Source <span className="optional">optional</span></legend><div className="form-grid">
       <Field id="project-repository_url" label="Git repository (https)" help="Public https URL. Do not include tokens or passwords." error={errors.repository_url as string}>{input('repository_url', { placeholder: 'https://github.com/acme/shop-api.git', spellCheck: false, inputMode: 'url' })}</Field>
       <Field id="project-branch" label="Branch" error={errors.branch as string}>{input('branch', { placeholder: 'main', spellCheck: false })}</Field>
+      <Field id="project-root_directory" label="App folder" help="Leave empty if the app is at the top of the repository. For a monorepo, the folder to build, such as apps/web." error={errors.root_directory as string}>{input('root_directory', { placeholder: 'apps/web', spellCheck: false, maxLength: 200 })}</Field>
+      <Field id="project-start_command" label="Start command" help="Leave empty to detect it. Overrides the Procfile and package.json start script; $PORT is set. Ignored if the app has its own Dockerfile." error={errors.start_command as string}>{input('start_command', { placeholder: 'node dist/server.js', spellCheck: false, maxLength: 1000 })}</Field>
     </div></fieldset>
     <fieldset><legend>Runtime</legend><div className="form-grid three">
       <Field id="project-port" label="Container port" help="1024–65535" error={errors.port as string}>{input('port', { inputMode: 'numeric' })}</Field>
@@ -290,6 +292,8 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
   const active = project.state === 'active';
   const rows: [string, ReactNode][] = [
     ['Repository', project.repository_url ? <code>{project.repository_url}</code> : <span className="not-recorded">No source yet</span>], ['Branch', project.branch || '—'],
+    ['App folder', project.root_directory ? <code>{project.root_directory}/</code> : 'Repository root'],
+    ['Start command', project.start_command ? <code>{project.start_command}</code> : 'Detected automatically'],
     ['Container port', project.port], ['Health check path', <code>{project.health_path}</code>], ['Readiness path', <code>{project.readiness_path}</code>],
     ['Replicas', project.replicas], ['CPU', `${project.cpu_millicores} millicores`], ['Memory', `${project.memory_mib} MiB`],
     ['Release check', `GET ${project.check_path} · ≤ ${project.max_error_percent}% errors · p95 ≤ ${project.max_p95_ms} ms`],

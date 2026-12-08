@@ -91,6 +91,7 @@ class BuildService:
                 number = (conn.scalar(select(func.max(table.c.number)).where(table.c.project == slug)) or 0) + 1
                 build = {'id': str(uuid.uuid4()), 'project': slug, 'number': number, 'state': 'queued',
                          'repository_url': settings['repository_url'], 'branch': settings['branch'],
+                         'root_directory': settings['root_directory'], 'start_command': settings['start_command'],
                          'settings_version': settings['version'], 'requested_by': actor, 'log_lines': 0}
                 conn.execute(table.insert().values(**build))
                 self._log(conn, build, [('queued', 'system', f"Build #{number} queued by {actor} for {settings['repository_url']} @ {settings['branch']} (settings v{settings['version']}).")])

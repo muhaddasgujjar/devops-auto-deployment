@@ -7,7 +7,8 @@ from sqlalchemy.dialects.postgresql import insert
 from backend.service import Conflict
 
 FIELDS = ('display_name', 'repository_url', 'branch', 'port', 'health_path', 'readiness_path',
-          'replicas', 'cpu_millicores', 'memory_mib', 'env', 'check_path', 'max_error_percent', 'max_p95_ms')
+          'replicas', 'cpu_millicores', 'memory_mib', 'env', 'check_path', 'max_error_percent', 'max_p95_ms',
+          'root_directory', 'start_command')
 
 
 class ProjectNotFound(LookupError):

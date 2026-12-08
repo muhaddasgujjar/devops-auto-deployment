@@ -22,7 +22,7 @@ STATIC_ROOTS = ('.', 'public', 'dist', 'build')
 DEFAULT_IGNORE = ('.git', '.env', '.env.*', '!.env.example', 'node_modules', '**/node_modules', '.venv', 'venv',
                   '__pycache__', '**/__pycache__', '*.pyc', 'Dockerfile.generated*')
 SUPPORTED = ('Builds without a Dockerfile support Node.js (package.json), Python (requirements.txt, pyproject.toml, '
-             'app.py or main.py) and static sites (index.html). Otherwise add a Dockerfile at the repository root.')
+             'app.py or main.py) and static sites (index.html). Otherwise add a Dockerfile next to the app (the repository root, or the App folder if set).')
 SAFE_PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}')
 MODULE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,99}')
 
@@ -46,7 +46,7 @@ def read(source, name, limit=256 * 1024):
         return None
     if path.stat().st_size > limit:
         raise Unsupported(f'{name} is larger than {limit // 1024} KB, so the project type could not be detected safely. '
-                          'Add a Dockerfile at the repository root.')
+                          'Add a Dockerfile next to the app.')
     return path.read_text(encoding='utf-8', errors='replace')
 
 
@@ -246,6 +246,9 @@ def python_plan(source, port, web):
              'RUN apk upgrade --no-cache && adduser -D -u 10001 app',
              'ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore',
              'WORKDIR /app',
+             # The app may write next to its code (SQLite, uploads, Flask's instance folder): the folder itself
+             # must belong to the app user, not only the copied files.
+             'RUN chown 10001:10001 /app',
              'COPY --chown=10001:10001 . .']
     if install:
         lines.append(install)
@@ -284,22 +287,34 @@ def static_plan(source, port, root):
              'USER 101',
              f'COPY --chown=101:101 {copy_from} /usr/share/nginx/html/',
              f'ENV PORT={port}', f'EXPOSE {port}']
-    where = 'the repository root' if root == '.' else f'{root}/'
+    where = 'the app folder' if root == '.' else f'{root}/'
     notes = [f'Serving the files in {where} as a static site. Unknown paths return index.html, '
              'so the health and readiness checks succeed while the server is up.']
     return Plan('static', 'static site (nginx)', '\n'.join(lines) + '\n', notes)
 
 
 # ------------------------------------------------------------------ entry points
-def detect(source, port):
-    """Choose a stack for a repository without a Dockerfile. Raises Unsupported with a reason."""
+def detect(source, port, start_command=None):
+    """Choose a stack for a repository without a Dockerfile. Raises Unsupported with a reason.
+
+    start_command is the project's Start command setting; it wins over a Procfile `web:` line."""
     source = Path(source)
-    web = procfile_command(source)
+    procfile = procfile_command(source)
+    web = start_command or procfile
+    plan = None
     if (source / 'package.json').is_file():
-        return node_plan(source, port, web)
-    if any((source / name).is_file() for name in ('requirements.txt', 'pyproject.toml', 'Pipfile', 'app.py', 'main.py')):
-        return python_plan(source, port, web)
+        plan = node_plan(source, port, web)
+    elif any((source / name).is_file() for name in ('requirements.txt', 'pyproject.toml', 'Pipfile', 'app.py', 'main.py')):
+        plan = python_plan(source, port, web)
+    if plan:
+        if start_command:
+            plan.notes.insert(0, 'Using the start command from the project settings' +
+                              (', instead of the Procfile web: line.' if procfile else '.'))
+        return plan
     root = next((r for r in STATIC_ROOTS if (source / r / 'index.html').is_file()), None)
+    if root and start_command:
+        raise Unsupported('This looks like a static site, which is served by nginx and has no start command. '
+                          'Clear the Start command setting, or add a Dockerfile.')
     if root and not web:
         return static_plan(source, port, root)
     raise Unsupported('No Dockerfile was found, and the project type could not be detected. ' + SUPPORTED)

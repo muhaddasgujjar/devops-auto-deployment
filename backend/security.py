@@ -25,7 +25,7 @@ UPDATES = {
                        'cancel_requested', 'builder', 'lease_id', 'lease_until', 'started_at', 'finished_at', 'log_lines'),
     'project_settings': ('display_name', 'state', 'version', 'repository_url', 'branch', 'port', 'health_path',
                          'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env', 'check_path', 'max_error_percent',
-                         'max_p95_ms', 'updated_by', 'updated_at'),
+                         'max_p95_ms', 'root_directory', 'start_command', 'updated_by', 'updated_at'),
     'monitoring_state': ('checked_at','telemetry_available','native_alerts'),
     'monitoring_alerts': ('state','generation','data','updated_at'),
     'notification_outbox': ('state','attempts','next_attempt_at','lease_id','lease_until','delivered_at'),

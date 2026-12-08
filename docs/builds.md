@@ -129,12 +129,35 @@ The generated Dockerfile is printed in the build log, and the image is labelled
 - Anything else (Go, Java, Ruby, a Procfile with only static files, ...) fails at the
   **building** stage, with a reason that lists the supported stacks and asks for a Dockerfile.
 
-Tests: `backend_tests/test_buildpacks.py` (27) and the generated-Dockerfile cases in
+Tests: `backend_tests/test_buildpacks.py` and the generated-Dockerfile cases in
 `backend_tests/test_build_worker.py`.
 
+## App folder and start command
+
+Two project settings cover repositories that are not "one app at the root" (Phase 2,
+gap-closing step 1). Each build records both **at request time**, like the branch.
+
+- **App folder** (`root_directory`): only this folder is the build context. The worker looks for
+  a `Dockerfile`, `package.json`, `requirements.txt`, `.dockerignore` and so on inside it, and
+  logs `Building the app in <folder>/`. A folder that does not exist at the fetched commit (or
+  is a symlink) fails the build at **building** and names the setting. A monorepo that needs
+  files from outside the folder (shared workspace packages, a root lockfile) needs its own
+  Dockerfile in the folder for now.
+- **Start command** (`start_command`): replaces the detected start command in the generated
+  Dockerfile, ahead of a Procfile `web:` line; the build log says which one was used. It runs
+  through `sh -c`, so `$PORT` expands and compound commands work, for example
+  `flask --app flaskr init-db && flask --app flaskr run --host 0.0.0.0 --port $PORT`. A static
+  site has no start command, so setting one fails with a reason; an app with its own Dockerfile
+  keeps its `CMD` and the log warns that the setting was not used.
+- Generated Python images make `/app` itself belong to the app user (Node already did), so an
+  app can create files next to its code, such as SQLite databases or Flask's instance folder.
+
+Verified on 2026-12-08 with `pallets/flask`, App folder `examples/tutorial` and the start command
+above: built, scanned clean, deployed and served (register, log in, post).
+
 ## Not done yet
-More stacks (Go, Java, Ruby), a start-command override in the project settings, private
-repositories, push webhooks and isolated build sandboxes.
+More stacks (Go, Java, Ruby), private repositories, automatic deploys and isolated build
+sandboxes.
 
 Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL) and
 `backend_tests/test_build_worker.py` (17, with a real local Git repository and stand-ins for

@@ -31,6 +31,8 @@ Browser sessions use the existing cookie, `Origin` and `X-CSRF-Token` rules for 
 | `slug` | required | 3–40 characters, `a-z`, `0-9`, `-`, starting with a letter. Becomes the Kubernetes name later, so it cannot be changed. Reserved: `release-demo`, `default`, `argocd`, `monitoring`, `jenkins`, `demo-dev`, `platform`, `system`, `kube-*` |
 | `display_name` | required | 1–80 characters, no surrounding spaces |
 | `repository_url`, `branch` | none | Set together. Plain `https://` URL with no credentials, query or fragment; valid Git branch name |
+| `root_directory` | none (repository root) | **App folder**: the folder to build in a monorepo, such as `apps/web`. Always inside the repository: `./a/`, `/a` and `a` all mean `a`; no `..`, no segment starting with `.`; up to 200 characters. `null` or blank clears it |
+| `start_command` | none (detected) | **Start command** for builds without a Dockerfile; wins over a Procfile `web:` line and the `start` script. One line, up to 1,000 characters, runs through `sh -c` with `$PORT` set. Ignored, with a warning in the build log, when the app has its own Dockerfile. `null` or blank clears it |
 | `port` | `8080` | 1024–65535 (containers run as non-root) |
 | `health_path`, `readiness_path` | `/healthz`, `/readyz` | Absolute URL path |
 | `replicas` | `2` | 1–5 |

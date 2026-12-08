@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSteps, duration, deploySteps } from '../src/presentation.mjs';
-import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch } from '../src/projectForm.mjs';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch, normalFolder } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
   port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' },
@@ -78,4 +78,22 @@ test('deployment progress shows the stage that failed', () => {
 test('release check limits are validated like the API', () => {
   const errors = validate({ ...emptyForm(), slug: 'shop-api', display_name: 'Shop', check_path: 'status', max_error_percent: '60', max_p95_ms: '20' }, { creating: true });
   assert.deepEqual(Object.keys(errors).sort(), ['check_path', 'max_error_percent', 'max_p95_ms']);
+});
+
+test('app folder and start command follow the API rules and are sent only when set or changed', () => {
+  for (const root_directory of ['apps/web', './apps/web/', '/apps/web', 'services/api.v2', ''])
+    assert.equal(validate(form({ root_directory }), { creating: true }).root_directory, undefined, root_directory);
+  for (const root_directory of ['../x', 'a/../b', '.git', 'a//b/.hidden', '~/x', 'a b'])
+    assert.ok(validate(form({ root_directory }), { creating: true }).root_directory, root_directory);
+  assert.equal(normalFolder('./apps/web/'), 'apps/web');
+  assert.ok(validate(form({ start_command: 'node a.js' + String.fromCharCode(10) + 'rm -rf /' }), { creating: true }).start_command);
+  assert.ok(validate(form({ start_command: 'x'.repeat(1001) }), { creating: true }).start_command);
+  const body = createPayload(form({ root_directory: './apps/web/', start_command: '  node dist/server.js ' }));
+  assert.equal(body.root_directory, 'apps/web'); assert.equal(body.start_command, 'node dist/server.js');
+  assert.ok(!('root_directory' in createPayload(form({}))), 'empty settings are omitted on create');
+  const saved = { ...project, root_directory: 'apps/web', start_command: 'node a.js' };
+  assert.deepEqual(updatePayload(saved, { ...formFromProject(saved), root_directory: '', start_command: '' }),
+    { expected_version: 4, root_directory: null, start_command: null }, 'clearing sends null');
+  assert.equal(updatePayload(saved, formFromProject(saved)), null, 'unchanged settings send nothing');
+  assert.equal(serverErrors([{ field: 'root_directory', message: 'bad' }]).root_directory, 'bad');
 });

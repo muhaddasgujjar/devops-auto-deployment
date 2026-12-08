@@ -1,6 +1,6 @@
 from sqlalchemy import MetaData, create_engine, select, text
 
-HEAD = '0009_project_secrets'
+HEAD = '0010_app_folder_start_command'
 
 
 class Database:

@@ -75,6 +75,25 @@ class ProjectBuildTests(unittest.TestCase):
         self.assertEqual((build['repository_url'], build['branch'], build['settings_version']), ('https://github.com/acme/shop.git', 'main', 1))
         self.assertEqual(build['runtime'], {'port': 3000, 'health_path': '/healthz'})
 
+    def test_app_folder_and_start_command_are_recorded_per_build(self):
+        self.project()
+        changed = self.client.patch('/projects/shop-api', json={'expected_version': 1, 'root_directory': './apps/web/',
+                                                                 'start_command': 'node dist/server.js'})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual((changed.json()['root_directory'], changed.json()['start_command']), ('apps/web', 'node dist/server.js'))
+        self.request()
+        self.client.patch('/projects/shop-api', json={'expected_version': 2, 'root_directory': None, 'start_command': ''})
+        current = self.client.get('/projects/shop-api').json()
+        self.assertEqual((current['root_directory'], current['start_command']), (None, None))
+        build = self.claim()
+        self.assertEqual((build['root_directory'], build['start_command']), ('apps/web', 'node dist/server.js'))
+        # Paths are always inside the repository: a leading slash means the repository root, not the host.
+        self.assertEqual(self.client.patch('/projects/shop-api', json={'expected_version': 3, 'root_directory': '/etc'}).json()['root_directory'], 'etc')
+        for bad in ({'root_directory': '../secrets'}, {'root_directory': 'a/../b'}, {'root_directory': '~/x'},
+                    {'root_directory': '.git'}, {'start_command': 'node a.js\nrm -rf /'}, {'start_command': 'x' * 1001}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.client.patch('/projects/shop-api', json={'expected_version': 4, **bad}).status_code, 422)
+
     # ------------------------------------------------------------------ builder
     def test_successful_build_flow(self):
         self.project(); self.request()

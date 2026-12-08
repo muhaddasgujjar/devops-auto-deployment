@@ -4,7 +4,43 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from backend import buildpacks
 from backend.buildpacks import Unsupported, detect, dockerignore
+
+
+class StartCommandSettingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write(self, files):
+        for name, content in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(content)
+
+    def test_setting_wins_over_procfile(self):
+        self.write({'package.json': '{"scripts": {"start": "node index.js"}}', 'Procfile': 'web: node old.js\n'})
+        plan = buildpacks.detect(self.root, 8080, 'node dist/server.js')
+        self.assertIn('CMD ["sh", "-c", "exec node dist/server.js"]', plan.dockerfile)
+        self.assertNotIn('old.js', plan.dockerfile)
+        self.assertIn('instead of the Procfile', plan.notes[0])
+
+    def test_python_uses_setting(self):
+        self.write({'requirements.txt': 'flask\ngunicorn\n', 'app.py': ''})
+        plan = buildpacks.detect(self.root, 8080, 'gunicorn wsgi:app --bind 0.0.0.0:$PORT')
+        self.assertIn('exec gunicorn wsgi:app --bind 0.0.0.0:$PORT', plan.dockerfile)
+
+    def test_python_app_folder_is_writable_by_the_app_user(self):
+        self.write({'requirements.txt': 'flask', 'app.py': ''})
+        lines = buildpacks.detect(self.root, 8080, 'flask run').dockerfile.splitlines()
+        self.assertLess(lines.index('RUN chown 10001:10001 /app'), lines.index('USER 10001:10001'))
+
+    def test_static_site_with_start_command_says_to_clear_it(self):
+        self.write({'index.html': '<h1>hi</h1>'})
+        with self.assertRaisesRegex(buildpacks.Unsupported, 'Clear the Start command'):
+            buildpacks.detect(self.root, 8080, 'serve .')
 
 
 class DetectTests(unittest.TestCase):

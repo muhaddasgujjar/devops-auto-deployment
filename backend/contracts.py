@@ -187,6 +187,35 @@ def check_branch(branch):
     return branch
 
 
+FOLDER_SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}')
+
+
+def check_root_directory(folder):
+    """A folder inside the repository, relative to its root. Blank means the root itself."""
+    if folder is None:
+        return None
+    folder = folder.strip().replace('\\', '/').strip('/')
+    if folder.startswith('./'):
+        folder = folder[2:]
+    if folder in ('', '.'):
+        return None
+    if len(folder) > 200 or not all(FOLDER_SEGMENT.fullmatch(part) for part in folder.split('/')):
+        raise ValueError('App folder must be a path inside the repository, such as apps/web: letters, digits, '
+                         '".", "_" and "-", with no ".." and not starting with "/" or "."')
+    return folder
+
+
+def check_start_command(command):
+    if command is None:
+        return None
+    command = command.strip()
+    if not command:
+        return None
+    if len(command) > 1000 or any(ord(c) < 32 or ord(c) == 127 for c in command):
+        raise ValueError('Start command must be one line under 1,000 characters')
+    return command
+
+
 class ProjectFields(Contract):
     display_name: str | None = Field(default=None, min_length=1, max_length=80)
     repository_url: str | None = None
@@ -201,11 +230,15 @@ class ProjectFields(Contract):
     check_path: HttpPath | None = None
     max_error_percent: int | None = Field(default=None, ge=0, le=50)
     max_p95_ms: int | None = Field(default=None, ge=50, le=10000)
+    root_directory: str | None = None    # app folder inside the repository; None = repository root
+    start_command: str | None = None     # overrides the detected start command (builds without a Dockerfile)
 
     # Field validators (not a model validator) so every invalid field is reported in one response.
     _env = field_validator('env')(check_env)
     _repository = field_validator('repository_url')(check_repository)
     _branch = field_validator('branch')(check_branch)
+    _root_directory = field_validator('root_directory')(check_root_directory)
+    _start_command = field_validator('start_command')(check_start_command)
 
     @field_validator('display_name')
     @classmethod

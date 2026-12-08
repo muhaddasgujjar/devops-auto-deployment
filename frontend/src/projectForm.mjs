@@ -12,12 +12,26 @@ const RESERVED_ENV = /^(APP_REVISION|DEMO_MODE|DEMO_FAULT_FILE|KUBERNETES_.*)$/;
 const LIMITS = { port: [1024, 65535], replicas: [1, 5], cpu_millicores: [50, 2000], memory_mib: [64, 2048], max_error_percent: [0, 50], max_p95_ms: [50, 10000] };
 
 export function emptyForm() {
-  return { slug: '', display_name: '', repository_url: '', branch: '', ...Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(v)])), env: [] };
+  return { slug: '', display_name: '', repository_url: '', branch: '', root_directory: '', start_command: '',
+    ...Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(v)])), env: [] };
+}
+
+// Mirrors check_root_directory in backend/contracts.py: '' means the repository root.
+const FOLDER_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+export function normalFolder(value) {
+  let folder = String(value || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (folder.startsWith('./')) folder = folder.slice(2);
+  return folder === '.' ? '' : folder;
+}
+export function validFolder(value) {
+  const folder = normalFolder(value);
+  return folder === '' || (folder.length <= 200 && folder.split('/').every(part => FOLDER_SEGMENT.test(part)));
 }
 
 export function formFromProject(project) {
   return {
     slug: project.slug, display_name: project.display_name, repository_url: project.repository_url || '', branch: project.branch || '',
+    root_directory: project.root_directory || '', start_command: project.start_command || '',
     port: String(project.port), health_path: project.health_path, readiness_path: project.readiness_path,
     replicas: String(project.replicas), cpu_millicores: String(project.cpu_millicores), memory_mib: String(project.memory_mib),
     check_path: project.check_path ?? '/', max_error_percent: String(project.max_error_percent ?? 5), max_p95_ms: String(project.max_p95_ms ?? 1000),
@@ -57,6 +71,9 @@ export function validate(form, { creating }) {
     if (!branch) errors.branch = 'Enter the branch, or clear the repository URL.';
     else if (!validBranch(branch)) errors.branch = 'This is not a valid Git branch name.';
   }
+  if (!validFolder(form.root_directory)) errors.root_directory = 'Use a folder inside the repository, such as apps/web (no "..", not starting with ".").';
+  const command = String(form.start_command || '').trim();
+  if (command.length > 1000 || /[\u0000-\u001f\u007f]/.test(command)) errors.start_command = 'Use one line under 1,000 characters.';
   for (const [field, [min, max]] of Object.entries(LIMITS)) {
     const value = integer(form[field]);
     if (!Number.isInteger(value) || value < min || value > max) errors[field] = `Enter a whole number from ${min} to ${max}.`;
@@ -83,6 +100,7 @@ export function toSettings(form) {
   const repo = form.repository_url.trim(), branch = form.branch.trim();
   return {
     display_name: form.display_name, repository_url: repo || null, branch: branch || null,
+    root_directory: normalFolder(form.root_directory) || null, start_command: String(form.start_command || '').trim() || null,
     port: integer(form.port), health_path: form.health_path, readiness_path: form.readiness_path,
     replicas: integer(form.replicas), cpu_millicores: integer(form.cpu_millicores), memory_mib: integer(form.memory_mib),
     check_path: form.check_path, max_error_percent: integer(form.max_error_percent), max_p95_ms: integer(form.max_p95_ms),
@@ -94,6 +112,8 @@ export function createPayload(form) {
   const settings = toSettings(form);
   const body = { slug: form.slug, ...settings };
   if (!settings.repository_url) { delete body.repository_url; delete body.branch; }
+  if (!settings.root_directory) delete body.root_directory;
+  if (!settings.start_command) delete body.start_command;
   return body;
 }
 
@@ -116,7 +136,7 @@ export function serverErrors(detail) {
   const errors = {};
   for (const item of detail) {
     const field = String(item.field || 'body').split('.')[0];
-    errors[field in DEFAULTS || ['slug', 'display_name', 'repository_url', 'branch', 'env'].includes(field) ? field : 'form'] = item.message;
+    errors[field in DEFAULTS || ['slug', 'display_name', 'repository_url', 'branch', 'root_directory', 'start_command', 'env'].includes(field) ? field : 'form'] = item.message;
   }
   return errors;
 }
