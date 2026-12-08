@@ -13,7 +13,9 @@ from pathlib import Path
 
 NODE_VERSIONS, NODE_DEFAULT = ('20', '22', '24'), '22'
 PYTHON_VERSIONS, PYTHON_DEFAULT = ('3.11', '3.12', '3.13', '3.14'), '3.13'
-NGINX_IMAGE = 'nginxinc/nginx-unprivileged:stable-alpine'
+# mainline, not stable: nginx comes from nginx.org's repo, so `apk upgrade` cannot patch it, and the
+# stable tag can lag behind nginx security fixes long enough to fail the required scan.
+NGINX_IMAGE = 'nginxinc/nginx-unprivileged:mainline-alpine'
 STATIC_ROOTS = ('.', 'public', 'dist', 'build')
 # Kept out of every generated build context; the repository's own .dockerignore is appended after
 # these, so its rules (including `!` re-includes) still win.

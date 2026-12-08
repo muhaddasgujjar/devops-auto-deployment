@@ -93,7 +93,7 @@ The generated Dockerfile is printed in the build log, and the image is labelled
 |---|---|---|---|
 | `package.json` | Node.js 20, 22 or 24 (from `engines.node`, default 22) | `node:<v>-alpine` | Procfile `web:`, else the `start` script (with `prestart`, run directly as `npm start` would), else `node` + `main` / `server.js` / `index.js` / `app.js` |
 | `requirements.txt`, `pyproject.toml`, `app.py` or `main.py` | Python 3.11–3.14 (from `.python-version` or `runtime.txt`, default 3.13) | `python:<v>-alpine` | Procfile `web:`, else Django + gunicorn, FastAPI/Starlette + uvicorn (also via `fastapi[standard]`/`[all]`), Flask + gunicorn, else `python main.py` / `app.py` / `server.py` |
-| `index.html` in the root, `public/`, `dist/` or `build/` | Static site | `nginxinc/nginx-unprivileged:stable-alpine` | nginx on the project port; unknown paths serve `index.html` |
+| `index.html` in the root, `public/`, `dist/` or `build/` | Static site | `nginxinc/nginx-unprivileged:mainline-alpine` | nginx on the project port; unknown paths serve `index.html` |
 
 - **Node.js:** installs with the lockfile's tool: `npm ci`, `yarn install --frozen-lockfile` /
   `--immutable` (Yarn 2+), or `pnpm install --frozen-lockfile` (Yarn and pnpm through corepack).
