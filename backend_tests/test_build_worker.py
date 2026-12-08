@@ -1,4 +1,5 @@
 """Build worker behaviour with a real local Git repository and stand-ins for Docker, Trivy and the API."""
+import base64
 import json
 import shutil
 import socket
@@ -233,6 +234,39 @@ class WorkerTests(unittest.TestCase):
         self.assertIn('could not reach the network', reason)
         self.assertIn('not a problem with your project', reason)
         self.assertNotIn('Dockerfile', reason)
+
+    def test_repository_token_reaches_git_only_through_its_environment_and_is_masked(self):
+        url, _ = self.repo(self.APP)
+        token, seen = 'ghp_hunter2TestToken0123456789abcdef', []
+        class Recording(ToolRunner):
+            def run(inner, args, **kw):
+                seen.append((list(args), dict(kw.get('env') or {})))
+                if args[0] == 'git' and 'ls-remote' in args:
+                    kw['on_line'](f'remote: echoing {token} back')    # a server or tool that prints the credential
+                return super().run(args, **kw)
+        api = FakeApi()
+        job = {**self.build(url), 'repository_credentials': {'username': 'x-access-token', 'token': token}}
+        self.assertEqual(self.worker(api, Recording()).process(job), 'succeeded')
+        pair = base64.b64encode(f'x-access-token:{token}'.encode()).decode()
+        git_calls = [(a, e) for a, e in seen if a[0] == 'git' and ('ls-remote' in a or 'clone' in a)]
+        self.assertEqual(len(git_calls), 2)
+        for args, env in git_calls:
+            self.assertFalse(any(token in x or pair in x for x in args), 'never in argv or the URL')
+            self.assertEqual(env['GIT_CONFIG_VALUE_0'], f'Authorization: Basic {pair}')
+            self.assertTrue(env['GIT_CONFIG_KEY_0'].startswith('http.file:'))
+            self.assertEqual(args[args.index('http.followRedirects=false') - 1], '-c')
+        for args, env in seen:
+            if args[0] != 'git':
+                self.assertFalse(any(token in v or pair in v for v in env.values()), f'{args[:2]} must not see the token')
+                self.assertFalse(any(token in x for x in args))
+        self.assertTrue(any('remote: echoing [secret] back' in l for l in api.lines))
+        self.assertFalse(any(token in l or pair in l for l in api.lines))
+        self.assertTrue(any('Using the project repository token' in l for l in api.lines))
+
+    def test_unreadable_private_repository_suggests_a_token(self):
+        api = FakeApi()
+        self.worker(api).process(self.build((self.root / 'missing').as_uri()))
+        self.assertIn('add a repository token', api.final['failure_reason'])
 
     def test_registry_rate_limit_is_explained(self):
         url, _ = self.repo(self.APP)

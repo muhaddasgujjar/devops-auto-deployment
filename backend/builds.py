@@ -6,6 +6,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from backend.projects import ProjectNotFound
+from backend.repo_tokens import RepoTokenService
+from backend.secrets_store import SecretUnreadable, SecretsUnavailable
 from backend.service import Conflict
 
 ACTIVE = ('queued', 'fetching', 'building', 'scanning')
@@ -14,7 +16,7 @@ TERMINAL = ('succeeded', 'failed', 'cancelled')
 NEXT = {'fetching': {'building'}, 'building': {'scanning', 'succeeded'}, 'scanning': {'succeeded'}}
 LEASE_SECONDS = 120
 MAX_LOG_LINES = 5000
-PUBLIC_HIDDEN = ('lease_id',)
+PUBLIC_HIDDEN = ('lease_id', 'repo_token_id')
 
 
 class BuildNotFound(LookupError):
@@ -22,12 +24,14 @@ class BuildNotFound(LookupError):
 
 
 def public(row):
-    return {key: value for key, value in dict(row).items() if key not in PUBLIC_HIDDEN}
+    row = dict(row)
+    return {**{key: value for key, value in row.items() if key not in PUBLIC_HIDDEN},
+            'uses_repository_token': bool(row.get('repo_token_id'))}
 
 
 class BuildService:
     def __init__(self, service):
-        self.db, self.t = service.db, service.t
+        self.service, self.db, self.t = service, service.db, service.t
 
     # ------------------------------------------------------------------ helpers
     def _settings(self, conn, slug, lock=False):
@@ -92,6 +96,8 @@ class BuildService:
                 build = {'id': str(uuid.uuid4()), 'project': slug, 'number': number, 'state': 'queued',
                          'repository_url': settings['repository_url'], 'branch': settings['branch'],
                          'root_directory': settings['root_directory'], 'start_command': settings['start_command'],
+                         # The token version is pinned like the branch: replacing the token later does not change this build.
+                         'repo_token_id': RepoTokenService(self.service).current_id(conn, slug),
                          'settings_version': settings['version'], 'requested_by': actor, 'log_lines': 0}
                 conn.execute(table.insert().values(**build))
                 self._log(conn, build, [('queued', 'system', f"Build #{number} queued by {actor} for {settings['repository_url']} @ {settings['branch']} (settings v{settings['version']}).")])
@@ -157,6 +163,18 @@ class BuildService:
             claimed = self._build(conn, build['project'], build['number'])
             # The builder needs the runtime expectations, not the whole project record.
             claimed['runtime'] = {'port': settings['port'], 'health_path': settings['health_path']}
+            if claimed.pop('repo_token_id', None):
+                try:
+                    username, token = RepoTokenService(self.service).reveal_token(conn, build['repo_token_id'])
+                except (SecretUnreadable, SecretsUnavailable) as error:
+                    reason = f'The repository token could not be read ({error}). Save the token again, then start a new build.'
+                    self._log(conn, build, [('fetching', 'error', reason)])
+                    conn.execute(table.update().where(table.c.id == build['id']).values(
+                        state='failed', failure_stage='fetching', failure_reason=reason, lease_id=None, lease_until=None,
+                        finished_at=now, log_lines=build['log_lines']))
+                    return None
+                # Sent only to the builder, only in this response; never stored on the build or written to its log.
+                claimed['repository_credentials'] = {'username': username, 'token': token}
             return claimed
 
     def event(self, build_id, envelope, actor):

@@ -60,20 +60,21 @@ class SecretBox:
         self.keys = {key_id: AESGCM(base64.b64decode(encoded)) for key_id, encoded in config['keys'].items()}
 
     @staticmethod
-    def _aad(row_id, project, name):
-        # Binds each ciphertext to its row, project and name: a value copied into another row or project will not decrypt.
-        return f'release-lab/secret/v1\0{row_id}\0{project}\0{name}'.encode()
+    def _aad(row_id, project, name, purpose='secret'):
+        # Binds each ciphertext to its purpose, row, project and name: a value copied into another row, project or table
+        # (an app secret into the repository-token table, or back) will not decrypt.
+        return f'release-lab/{purpose}/v1\0{row_id}\0{project}\0{name}'.encode()
 
-    def seal(self, row_id, project, name, value):
+    def seal(self, row_id, project, name, value, purpose='secret'):
         nonce = os.urandom(12)
-        return self.active, nonce, self.keys[self.active].encrypt(nonce, value.encode(), self._aad(row_id, project, name))
+        return self.active, nonce, self.keys[self.active].encrypt(nonce, value.encode(), self._aad(row_id, project, name, purpose))
 
-    def open(self, row):
+    def open(self, row, purpose='secret'):
         key = self.keys.get(row['key_id'])
         if key is None:
             raise SecretUnreadable(f"Secret {row['name']} was encrypted with key {row['key_id']!r}, which is no longer configured")
         try:
-            return key.decrypt(bytes(row['nonce']), bytes(row['ciphertext']), self._aad(row['id'], row['project'], row['name'])).decode()
+            return key.decrypt(bytes(row['nonce']), bytes(row['ciphertext']), self._aad(row['id'], row['project'], row['name'], purpose)).decode()
         except InvalidTag:
             raise SecretUnreadable(f"Secret {row['name']} could not be decrypted; it was altered or the key is wrong") from None
 

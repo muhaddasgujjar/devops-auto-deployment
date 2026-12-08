@@ -155,10 +155,42 @@ gap-closing step 1). Each build records both **at request time**, like the branc
 Verified on 2026-12-08 with `pallets/flask`, App folder `examples/tutorial` and the start command
 above: built, scanned clean, deployed and served (register, log in, post).
 
-## Not done yet
-More stacks (Go, Java, Ruby), private repositories, automatic deploys and isolated build
-sandboxes.
+## Private repositories
 
-Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL) and
-`backend_tests/test_build_worker.py` (17, with a real local Git repository and stand-ins for
-Docker and Trivy).
+A project can hold one **repository token**: a read-only access token for its repository (on
+GitHub, a fine-grained token with read-only "Contents" access to that one repository). Set it on
+the project page under **Private repository**, or through the API:
+
+| Method | Path | Role | Notes |
+| --- | --- | --- | --- |
+| GET | `/projects/{slug}/repository-token` | viewer | `{configured, username, updated_by, updated_at}`; never the token |
+| PUT | `/projects/{slug}/repository-token` | developer | `{"token": "...", "username": "optional"}`; username defaults to `x-access-token` (GitHub). GitLab uses `oauth2` |
+| POST | `/projects/{slug}/repository-token/remove` | developer | 404 when none is set |
+
+How it is kept to the clone:
+
+- It is stored like a secret: AES-256-GCM with the platform secrets key. The key is bound to a
+  separate purpose, so an app-secret ciphertext copied into the token table will not decrypt.
+  Changes go to the change history ("Repository token saved / removed"), never the value.
+- A build records the token version when it is requested, as it does for the branch. Replacing
+  the token later does not change a queued build. Build records show only `uses_repository_token`.
+- Only the builder receives the token, in the response to `/builder/claim`. The worker passes it
+  to `git ls-remote` and `git clone` as an `Authorization` header, through `GIT_CONFIG_*`
+  environment variables scoped to the repository origin. It is never in argv, the URL,
+  `.git/config` (which is deleted anyway) or the `docker build` environment. Redirects are
+  refused while a token is in use, and any log line that contains it shows `[secret]`.
+- If the stored token cannot be decrypted, the build fails at fetching with "Save the token again".
+  If the host rejects it, the reason says to check that the token is valid and can read this
+  repository.
+
+Verified on 2026-12-08 in the local lab:
+- A made-up token on `game-2048` was sent and rejected by GitHub. The build failed with the token
+  wording, and the token appeared in no build, worker or API log.
+- After removing the token, the next build cloned without credentials.
+
+## Not done yet
+More stacks (Go, Java, Ruby), automatic deploys, SSH deploy keys and isolated build sandboxes.
+
+Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL),
+`backend_tests/test_repo_tokens.py` (7, PostgreSQL) and `backend_tests/test_build_worker.py`
+(29, with a real local Git repository and stand-ins for Docker and Trivy).

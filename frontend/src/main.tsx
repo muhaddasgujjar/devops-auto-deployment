@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, Session } from './types';
-import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, secretErrors } from './projectForm.mjs';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, RepoToken, Session } from './types';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, secretErrors, repoTokenErrors } from './projectForm.mjs';
 import './style.css';
 
 const iconPaths: Record<string, ReactNode> = {
@@ -316,6 +316,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     </div>}
     {!editing && <DeploymentsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
     {!editing && <BuildsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
+    {!editing && <RepoTokenPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {!editing && <SecretsPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {!editing && <MembersPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {project.access?.can_own && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Owners only.</p></div></div>
@@ -606,6 +607,76 @@ function MembersPanel({ session, project, onExpired, onToast, onChanged }: { ses
       <select aria-label="Role for the new member" value={role} onChange={event => setRole(event.target.value as ProjectMember['role'])}><option value="developer">Developer</option><option value="viewer">Viewer</option><option value="owner">Owner</option></select>
       <button className="button primary" disabled={busy || !login.trim()}><Icon name="plus"/>Add member</button>
       <p className="field-help">People must have signed in once with GitHub before they can be added.</p></form>}
+  </section>;
+}
+
+// The token is write-only like secrets; only the build worker ever receives it, to clone the repository.
+function RepoTokenPanel({ session, project, onExpired, onToast, onChanged }: { session: Session; project: Project; onExpired: (message: string) => void; onToast: (message: string) => void; onChanged?: () => void }) {
+  const [state, setState] = useState<RepoToken | null>(null); const [error, setError] = useState('');
+  const [open, setOpen] = useState(false); const [token, setToken] = useState(''); const [username, setUsername] = useState('');
+  const [fieldError, setFieldError] = useState(''); const [busy, setBusy] = useState(false); const [confirming, setConfirming] = useState(false);
+  const developer = Boolean(project.access?.can_develop) && project.state === 'active';
+  const base = `/projects/${encodeURIComponent(project.slug)}/repository-token`;
+  const load = useCallback(async () => {
+    try { setState(await api<RepoToken>(base)); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message); }
+  }, [base, onExpired]);
+  useEffect(() => { void load(); }, [load]);
+  function failed(failure: unknown) {
+    if (failure instanceof ApiError && failure.status === 401) { onExpired(failure.message); return; }
+    if (failure instanceof ApiError && failure.status === 503) { setError('Private repositories need secrets to be enabled on this platform. The operator must configure an encryption key.'); return; }
+    if (failure instanceof ApiError && failure.status === 422 && Array.isArray(failure.detail)) {
+      setFieldError((failure.detail as { message: string }[]).map(item => item.message).join(' ')); return;
+    }
+    setError((failure as Error).message);
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    const problem = repoTokenErrors(token, username); setFieldError(problem); setError('');
+    if (problem) return;
+    setBusy(true);
+    try {
+      const saved = await api<RepoToken & { replaced: boolean }>(base, { method: 'PUT', headers: writeHeaders(session),
+        body: JSON.stringify({ token, ...(username.trim() ? { username: username.trim() } : {}) }) });
+      onToast(saved.replaced ? 'Repository token replaced' : 'Repository token saved'); setToken(''); setUsername(''); setOpen(false); await load(); onChanged?.();
+    } catch (failure) { failed(failure); } finally { setBusy(false); }
+  }
+  async function remove() {
+    setBusy(true); setError('');
+    try { await api(`${base}/remove`, { method: 'POST', headers: writeHeaders(session) }); onToast('Repository token removed'); setConfirming(false); await load(); onChanged?.(); }
+    catch (failure) { failed(failure); } finally { setBusy(false); }
+  }
+  return <section className="section-panel" aria-labelledby="repo-token-heading">
+    <div className="section-heading"><div><h2 id="repo-token-heading">Private repository</h2><p>A read-only access token lets builds clone a private repository. Only the build worker receives it; it is never passed to the app or the image.</p></div><Icon name="git"/></div>
+    {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
+    {!state ? <div className="skeleton" aria-label="Loading repository access"><span/></div>
+      : <ul className="member-list secret-list"><li><span className="member-avatar placeholder" aria-hidden="true"><Icon name={state.configured ? 'lock' : 'git'}/></span>
+        <div className="member-name">{state.configured
+          ? <><strong>Token saved</strong><span className="subtle">User {state.username} · set by {state.updated_by} · {date(state.updated_at!)}</span></>
+          : <><strong>Public repository</strong><span className="subtle">Builds clone without credentials.</span></>}</div>
+        {state.configured && <span className="secret-mask" aria-label="Token hidden">••••••••</span>}
+        {developer && !open && (confirming
+          ? <span className="confirm-inline"><span>Remove the token? Builds of a private repository will fail.</span>
+              <button type="button" className="button danger small" disabled={busy} onClick={() => void remove()}>Remove</button>
+              <button type="button" className="button secondary small" disabled={busy} onClick={() => setConfirming(false)}>Keep</button></span>
+          : <><button type="button" className="button secondary small" disabled={busy} onClick={() => { setOpen(true); setFieldError(''); }}>{state.configured ? 'Replace' : 'Add token'}</button>
+              {state.configured && <button type="button" className="icon-button" disabled={busy} aria-label="Remove repository token" title="Remove token" onClick={() => setConfirming(true)}><Icon name="close"/></button>}</>)}
+      </li></ul>}
+    {developer && open && <form className="secret-form" onSubmit={save} noValidate>
+      <h3>{state?.configured ? 'Replace the repository token' : 'Add a repository token'}</h3>
+      <div className="form-grid">
+        <div className={`field ${fieldError ? 'has-error' : ''}`}><label htmlFor="repo-token">Access token</label>
+          <input id="repo-token" type="password" value={token} onChange={event => setToken(event.target.value)} autoComplete="new-password" spellCheck={false}
+            aria-invalid={Boolean(fieldError)} aria-describedby={fieldError ? 'repo-token-error' : 'repo-token-help'}/>
+          {fieldError ? <span className="field-error" id="repo-token-error" role="alert">{fieldError}</span>
+            : <span className="field-help" id="repo-token-help">On GitHub: a fine-grained token with read-only "Contents" access to this repository. Stored encrypted; you will not see it again.</span>}</div>
+        <Field id="repo-username" label="Username (optional)" help="Leave empty for GitHub. GitLab: oauth2. Bitbucket: your username.">
+          <input id="repo-username" value={username} onChange={event => setUsername(event.target.value)} placeholder="x-access-token" autoComplete="off" spellCheck={false} maxLength={100}/></Field>
+      </div>
+      <div className="form-actions"><button type="button" className="button secondary" onClick={() => { setOpen(false); setToken(''); setUsername(''); setFieldError(''); }}>Cancel</button>
+        <button className="button primary" disabled={busy}><Icon name="lock"/>{busy ? 'Saving…' : 'Save token'}</button></div>
+      <p className="subtle">The next build uses it. Builds already requested keep the token they started with.</p>
+    </form>}
   </section>;
 }
 

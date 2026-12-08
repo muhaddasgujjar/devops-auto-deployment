@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
                                ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate,
-                               SecretName, SecretSet, check_secret_name)
+                               SecretName, SecretSet, RepoTokenSet, check_secret_name)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
@@ -24,6 +24,7 @@ from backend.builds import BuildNotFound, BuildService
 from backend.deployments import DeploymentNotFound, DeploymentService
 from backend.accounts import AccountService, Identity
 from backend.secrets_store import SecretNotFound, SecretService, SecretsUnavailable
+from backend.repo_tokens import RepoTokenNotFound, RepoTokenService
 from backend.github_auth import mount_github
 
 
@@ -255,6 +256,27 @@ def create_app(settings=None, github_transport=None):
         allowed(request, ident, slug, 'develop')
         return SecretService(request.app.state.service).remove(slug, name, ident.actor)
 
+    # A private repository's read-only token: write-only like secrets, and only ever handed to the build worker.
+    @app.get('/projects/{slug}/repository-token')
+    def repository_token(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
+        return RepoTokenService(request.app.state.service).get(slug)
+
+    @app.put('/projects/{slug}/repository-token')
+    async def set_repository_token(slug: ProjectSlug, request: Request, ident=Depends(person)):
+        await run_in_threadpool(allowed, request, ident, slug, 'develop')
+        envelope = parse(await body(request), RepoTokenSet)
+        return await run_in_threadpool(RepoTokenService(request.app.state.service).put, slug, envelope.token, envelope.username, ident.actor)
+
+    @app.post('/projects/{slug}/repository-token/remove')
+    def remove_repository_token(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'develop')
+        return RepoTokenService(request.app.state.service).remove(slug, ident.actor)
+
+    @app.exception_handler(RepoTokenNotFound)
+    async def repo_token_not_found(request, exc):
+        return JSONResponse(status_code=404, content={'detail': 'This project has no repository token'})
+
     @app.get('/users', dependencies=[Depends(admin)])
     def users(request: Request):
         return [{k: u[k] for k in ('login', 'name', 'avatar_url', 'created_at', 'last_login_at')} for u in accounts(request).list_users()]
@@ -347,7 +369,7 @@ def create_app(settings=None, github_transport=None):
             json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
             return contract.model_validate_json(raw)
         except ValidationError as error:
-            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive, SecretSet):
+            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive, SecretSet, RepoTokenSet):
                 # People fix these by hand: name each field and rule, never echo submitted values.
                 raise HTTPException(422, [{'field': '.'.join(str(p) for p in item['loc']) or 'body',
                                            'message': item['msg'].removeprefix('Value error, ')}

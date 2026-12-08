@@ -161,3 +161,16 @@ export function secretErrors(name, value, { existing = [], replacing = false, en
   else if (value.includes('\0')) errors.value = 'The value cannot contain a NUL character.';
   return errors;
 }
+
+/**
+ * Mirrors the API's RepoTokenSet rules. Returns '' when valid; the message never repeats the token.
+ * @param {string} token @param {string} [username]
+ * @returns {string}
+ */
+export function repoTokenErrors(token, username = '') {
+  if (!token) return 'Paste the access token.';
+  if (token.length < 8 || token.length > 1000) return 'The token must be 8 to 1000 characters.';
+  if (/[\s\x00-\x1f\x7f]/.test(token)) return 'The token must be a single word without spaces or line breaks.';
+  if (username.trim() && !/^[A-Za-z0-9._-]{1,100}$/.test(username.trim())) return 'The username uses letters, digits, dot, dash and underscore only.';
+  return '';
+}

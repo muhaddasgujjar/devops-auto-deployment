@@ -4,6 +4,7 @@ Repositories without a Dockerfile are built with a generated one (see backend.bu
 Runs as the least-privilege `builder` API role. It executes untrusted Dockerfiles through the
 container runtime, so production deployments must run it on a dedicated, isolated build host.
 """
+import base64
 import ipaddress
 import json
 import os
@@ -82,6 +83,21 @@ def git_env(home):
     keep = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'COMSPEC', 'PATHEXT')}
     return {**keep, 'HOME': str(home), 'USERPROFILE': str(home), 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1',
             'GIT_CONFIG_GLOBAL': os.devnull, 'GCM_INTERACTIVE': 'never', 'GIT_ASKPASS': '', 'SSH_ASKPASS': '', 'GIT_LFS_SKIP_SMUDGE': '1'}
+
+
+def with_repository_token(env, options, url, credentials, report):
+    """Let git authenticate to the repository host without the token touching argv, the URL, .git/config or the log.
+
+    The header goes through GIT_CONFIG_* environment variables, scoped to the repository's own origin, and redirects
+    are refused so it cannot follow a redirect to another host.
+    """
+    parts = urlsplit(url)
+    origin = f'{parts.scheme}://{parts.netloc}/'
+    pair = base64.b64encode(f"{credentials['username']}:{credentials['token']}".encode()).decode()
+    report.secrets.extend(sorted({credentials['token'], pair}, key=len, reverse=True))
+    env = {**env, 'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': f'http.{origin}.extraHeader',
+           'GIT_CONFIG_VALUE_0': f'Authorization: Basic {pair}'}
+    return env, [*options, '-c', 'http.followRedirects=false']   # the last -c for a key wins
 
 
 def check_repository_host(url, resolve=socket.getaddrinfo):
@@ -221,6 +237,10 @@ class BuildWorker:
             report.log('system', f'Repository host {urlsplit(url).hostname} resolves to public address(es) {", ".join(addresses[:3])}.')
         home = workdir / 'home'; home.mkdir()
         env, options = git_env(home), GIT_OPTIONS + (['-c', 'protocol.file.allow=always'] if self.allow_file_urls else [])
+        credentials = build.get('repository_credentials')
+        if credentials:
+            env, options = with_repository_token(env, options, url, credentials, report)
+            report.log('system', 'Using the project repository token (read-only access; it is not passed to the build).')
         report.log('system', f'Resolving branch {branch} ...')
         output = []
         try:
@@ -231,7 +251,11 @@ class BuildWorker:
         if code == 127:
             raise BuildFailure('fetching', 'Git is not installed on the build host.')
         if code != 0:
-            raise BuildFailure('fetching', network_reason(output, 'Reading the repository') or 'The repository could not be read. Check that the URL is correct and the repository is public.')
+            raise BuildFailure('fetching', network_reason(output, 'Reading the repository') or (
+                'The repository could not be read with the project repository token. Check the URL, and that the token '
+                'is still valid and has read access to this repository.' if credentials else
+                'The repository could not be read. Check that the URL is correct and the repository is public. '
+                'For a private repository, add a repository token in the project settings.'))
         match = next((m for m in (re.fullmatch(r'([0-9a-f]{40})\s+refs/heads/(.+)', x) for x in output) if m and m[2] == branch), None)
         if not match:
             raise BuildFailure('fetching', f"Branch '{branch}' was not found in the repository.")

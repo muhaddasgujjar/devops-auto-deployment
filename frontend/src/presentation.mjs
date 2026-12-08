@@ -98,6 +98,8 @@ const auditActions = {
   secret_added: d => `Secret ${d.name} added`,
   secret_changed: d => `Secret ${d.name} replaced`,
   secret_removed: d => `Secret ${d.name} removed`,
+  repo_token_set: () => 'Repository token saved',
+  repo_token_removed: () => 'Repository token removed',
 };
 /** Plain-language title for a project history entry; unknown actions show their raw name rather than a guess. */
 export function auditTitle(entry) {

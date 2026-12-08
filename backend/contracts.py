@@ -316,6 +316,19 @@ class SecretSet(Contract):
         return value
 
 
+class RepoTokenSet(Contract):
+    """A read-only access token for a private repository. Validation messages never repeat it."""
+    token: str = Field(min_length=8, max_length=1000)
+    username: str | None = Field(default=None, pattern=r'^[A-Za-z0-9._-]{1,100}$')
+
+    @field_validator('token')
+    @classmethod
+    def plain_token(cls, value):
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError('The token must be a single word without spaces or line breaks')
+        return value
+
+
 # Project builds: the builder service reports progress through these envelopes only.
 BuildStage = Literal['queued', 'fetching', 'building', 'scanning', 'finished']
 

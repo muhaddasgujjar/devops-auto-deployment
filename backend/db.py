@@ -1,6 +1,6 @@
 from sqlalchemy import MetaData, create_engine, select, text
 
-HEAD = '0010_app_folder_start_command'
+HEAD = '0011_repository_tokens'
 
 
 class Database:
@@ -23,7 +23,8 @@ class Database:
                                              'notification_outbox', 'notification_events',
                                              'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
                                              'project_deployments', 'project_deployment_logs',
-                                             'users', 'project_members', 'project_secrets'])
+                                             'users', 'project_members', 'project_secrets',
+                                             'project_repo_tokens'])
 
     def table(self, name):
         return self.metadata.tables[name]

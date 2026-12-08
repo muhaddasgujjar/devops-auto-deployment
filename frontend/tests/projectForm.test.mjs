@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSteps, duration, deploySteps } from '../src/presentation.mjs';
-import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch, normalFolder, secretErrors } from '../src/projectForm.mjs';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch, normalFolder, secretErrors, repoTokenErrors } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
   port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' },
@@ -114,4 +114,17 @@ test('secret names and values follow the API rules, and messages never echo the 
   assert.deepEqual(secretErrors('SIGNING_KEY', multiLine), {}, 'multi-line values are fine');
   const secret = 'hunter2-super-secret';
   for (const message of Object.values(secretErrors('bad name', secret + String.fromCharCode(0)))) assert.ok(!message.includes(secret));
+});
+
+test('repository token checks match the API and never repeat the token', () => {
+  const token = 'ghp_hunter2TestToken0123456789';
+  assert.equal(repoTokenErrors(token), '');
+  assert.equal(repoTokenErrors(token, 'oauth2'), '');
+  assert.ok(repoTokenErrors(''));
+  assert.ok(repoTokenErrors('short'));
+  assert.ok(repoTokenErrors('x'.repeat(1001)));
+  assert.ok(repoTokenErrors(token + ' extra'));
+  assert.ok(repoTokenErrors(token + String.fromCharCode(10)));
+  assert.ok(repoTokenErrors(token, 'bad user'));
+  for (const bad of [token + ' extra', token + String.fromCharCode(10)]) assert.ok(!repoTokenErrors(bad).includes('hunter2'));
 });
