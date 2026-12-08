@@ -63,6 +63,14 @@ retried silently. Logs are capped at 5,000 lines per build.
   `optional` or `off`.
 - Timeouts: 15 min for the build, 10 min for the scan. Cancellation is honoured during a
   running command and between steps.
+- **Network failures are named as such.** When reading or cloning the repository, building,
+  pushing or scanning fails and the output shows a DNS, connection, TLS or reset error (for
+  example `no such host`, `Could not resolve host`, `getaddrinfo EAI_AGAIN`), or a registry rate
+  limit (`toomanyrequests`), the failure reason says the build host could not reach the network
+  (or was rate limited), that this is not a problem with the project, and to start the build
+  again. It does not point at the Dockerfile or the repository URL. If the repository host
+  cannot be looked up at all, the reason names both causes (a wrong URL, or the build host
+  lost its network), because the two look the same to the resolver.
 
 ## Running the worker
 

@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,6 +33,28 @@ ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
 GIT_OPTIONS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'credential.helper=',
                '-c', 'core.symlinks=false', '-c', 'init.templateDir=', '-c', 'submodule.recurse=false',
                '-c', 'core.fsmonitor=false', '-c', 'http.followRedirects=initial']
+
+
+# Output that means the build host could not reach the network (DNS, connect, TLS, reset) or a
+# registry refused it for rate limiting. Such failures are not the project's fault: the reason says
+# to try again rather than pointing at the Dockerfile or the repository.
+NETWORK_ERRORS = re.compile(
+    r'no such host|temporary failure in name resolution|could not resolve host|name or service not known'
+    r'|failed to connect to|network is unreachable|i/o timeout|tls handshake timeout|connection reset by peer'
+    r'|connection timed out|getaddrinfo enotfound|eai_again|dns lookup error', re.IGNORECASE)
+TEMPORARY_LOOKUP_ERRORS = {socket.EAI_AGAIN, 11002}   # 11002 = WSATRY_AGAIN on Windows
+RATE_LIMITED = re.compile(r'toomanyrequests|you have reached your (?:unauthenticated )?pull rate limit', re.IGNORECASE)
+
+
+def network_reason(lines, action):
+    """A try-again reason when the output shows a network or rate-limit failure, else None."""
+    if any(RATE_LIMITED.search(line) for line in lines):
+        return (f'{action} failed because a container registry is rate limiting the build host. This is not a problem '
+                'with your project; start the build again later.')
+    if any(NETWORK_ERRORS.search(line) for line in lines):
+        return (f'{action} failed because the build host could not reach the network (see the log for the host it could '
+                'not reach). This is not a problem with your project; start the build again.')
+    return None
 
 
 class BuildFailure(Exception):
@@ -68,7 +91,15 @@ def check_repository_host(url, resolve=socket.getaddrinfo):
         raise BuildFailure('fetching', 'Only plain https:// repository URLs without credentials can be built.')
     try:
         addresses = {info[4][0] for info in resolve(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)}
-    except (socket.gaierror, UnicodeError):
+    except socket.gaierror as error:
+        if error.errno in TEMPORARY_LOOKUP_ERRORS:
+            raise BuildFailure('fetching', f'The build host could not look up {parts.hostname} because it could not reach the network. '
+                                           'This is not a problem with your project; start the build again.')
+        # A host that does not exist and a build host that lost its network look the same here (on Windows both
+        # are usually WSAHOST_NOT_FOUND), so name both causes rather than blaming the URL alone.
+        raise BuildFailure('fetching', f'The repository host {parts.hostname} could not be found. Check the repository URL; '
+                                       'if it is correct, the build host may have lost its network connection, so start the build again.')
+    except UnicodeError:
         raise BuildFailure('fetching', f'The repository host {parts.hostname} could not be found. Check the repository URL.')
     for address in addresses:
         if not ipaddress.ip_address(address.split('%')[0]).is_global:
@@ -200,19 +231,21 @@ class BuildWorker:
         if code == 127:
             raise BuildFailure('fetching', 'Git is not installed on the build host.')
         if code != 0:
-            raise BuildFailure('fetching', 'The repository could not be read. Check that the URL is correct and the repository is public.')
+            raise BuildFailure('fetching', network_reason(output, 'Reading the repository') or 'The repository could not be read. Check that the URL is correct and the repository is public.')
         match = next((m for m in (re.fullmatch(r'([0-9a-f]{40})\s+refs/heads/(.+)', x) for x in output) if m and m[2] == branch), None)
         if not match:
             raise BuildFailure('fetching', f"Branch '{branch}' was not found in the repository.")
         commit, source = match[1], workdir / 'source'
         report.log('system', f'{branch} is at {commit[:12]}. Cloning (shallow, no submodules) ...')
+        tail = deque(maxlen=200)
         try:
             code = self.run(report, ['git', *options, 'clone', '--depth', '1', '--branch', branch, '--single-branch', '--no-tags',
-                                     '--no-recurse-submodules', url, str(source)], timeout=self.config['clone_timeout'], env=env)
+                                     '--no-recurse-submodules', url, str(source)], timeout=self.config['clone_timeout'], env=env, capture=tail)
         except TimeoutError:
             raise BuildFailure('fetching', f"Cloning took longer than {self.config['clone_timeout']} seconds; the repository may be too large.")
         if code != 0:
-            raise BuildFailure('fetching', 'Cloning the repository failed. See the log for the Git error.')
+            raise BuildFailure('fetching', network_reason(tail, 'Cloning the repository')
+                               or 'Cloning the repository failed. See the log for the Git error.')
         head = []
         self.runner.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], on_line=head.append, timeout=30, env=env)
         if head and re.fullmatch(r'[0-9a-f]{40}', head[0]) and head[0] != commit:
@@ -270,15 +303,16 @@ class BuildWorker:
         tag = f"{repository}:{commit[:12]}-b{build['number']}"
         env = {**os.environ, 'DOCKER_BUILDKIT': '1', 'BUILDKIT_PROGRESS': 'plain'}
         report.log('system', f'Building image {tag} ...')
+        tail = deque(maxlen=200)
         try:
             code = self.run(report, [docker, 'build', '--pull', '--label', f"release-lab.project={build['project']}",
                                      '--label', f"release-lab.build={build['number']}", '--label', f'org.opencontainers.image.revision={commit}',
                                      '--label', f'release-lab.dockerfile={kind}',
-                                     *(['-f', str(dockerfile)] if dockerfile else []), '-t', tag, str(source)], timeout=self.config['build_timeout'], env=env)
+                                     *(['-f', str(dockerfile)] if dockerfile else []), '-t', tag, str(source)], timeout=self.config['build_timeout'], env=env, capture=tail)
         except TimeoutError:
             raise BuildFailure('building', f"The image build took longer than {self.config['build_timeout'] // 60} minutes and was stopped.")
         if code != 0:
-            raise BuildFailure('building', 'docker build failed. The log above shows the failing Dockerfile step.' + (
+            raise BuildFailure('building', network_reason(tail, 'The image build') or 'docker build failed. The log above shows the failing Dockerfile step.' + (
                 '' if kind == 'dockerfile' else ' The Dockerfile was generated by the platform; if your project needs '
                 'different steps, add your own Dockerfile at the repository root.'))
         identity = []
@@ -288,8 +322,10 @@ class BuildWorker:
         image, digest = tag, identity[0]
         if self.config['registry'] and self.config['push']:
             report.log('system', f'Pushing {tag} ...')
-            if self.run(report, [docker, 'push', tag], timeout=self.config['build_timeout']) != 0:
-                raise BuildFailure('building', 'Pushing the image to the registry failed. See the log.')
+            pushed = deque(maxlen=200)
+            if self.run(report, [docker, 'push', tag], timeout=self.config['build_timeout'], capture=pushed) != 0:
+                raise BuildFailure('building', network_reason(pushed, 'Pushing the image')
+                                   or 'Pushing the image to the registry failed. See the log.')
             digests = []
             self.runner.run([docker, 'image', 'inspect', '--format', '{{json .RepoDigests}}', tag], on_line=digests.append, timeout=60)
             pinned = next((d for d in json.loads(digests[0] or '[]') if d.startswith(repository + '@sha256:')), None) if digests else None
@@ -311,13 +347,15 @@ class BuildWorker:
             return None
         output = workdir / 'scan.json'
         report.log('system', 'Scanning the image for HIGH and CRITICAL vulnerabilities ...')
+        tail = deque(maxlen=200)
         try:
             code = self.run(report, [trivy, 'image', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--format', 'json',
-                                     '--output', str(output), '--quiet', image], timeout=self.config['scan_timeout'])
+                                     '--output', str(output), '--quiet', image], timeout=self.config['scan_timeout'], capture=tail)
         except TimeoutError:
             raise BuildFailure('scanning', 'The vulnerability scan did not finish in time.')
         if code != 0 or not output.exists():
-            raise BuildFailure('scanning', 'The vulnerability scan could not complete. See the log.')
+            raise BuildFailure('scanning', network_reason(tail, 'The vulnerability scan')
+                               or 'The vulnerability scan could not complete. See the log.')
         findings = [{'id': v.get('VulnerabilityID'), 'package': v.get('PkgName'), 'severity': v.get('Severity'), 'fixed': v.get('FixedVersion')}
                     for result in (json.loads(output.read_text(encoding='utf-8')).get('Results') or [])
                     for v in (result.get('Vulnerabilities') or [])]
