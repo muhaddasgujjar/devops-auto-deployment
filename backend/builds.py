@@ -80,7 +80,7 @@ class BuildService:
                 finished_at=now, log_lines=build['log_lines']))
 
     # ------------------------------------------------------------------ people
-    def request(self, slug, actor):
+    def request(self, slug, actor, trigger='manual', expect_commit=None):
         table = self.t('project_builds')
         try:
             with self.db.engine.begin() as conn:
@@ -98,9 +98,10 @@ class BuildService:
                          'root_directory': settings['root_directory'], 'start_command': settings['start_command'],
                          # The token version is pinned like the branch: replacing the token later does not change this build.
                          'repo_token_id': RepoTokenService(self.service).current_id(conn, slug),
-                         'settings_version': settings['version'], 'requested_by': actor, 'log_lines': 0}
+                         'settings_version': settings['version'], 'requested_by': actor, 'log_lines': 0, 'trigger': trigger}
                 conn.execute(table.insert().values(**build))
-                self._log(conn, build, [('queued', 'system', f"Build #{number} queued by {actor} for {settings['repository_url']} @ {settings['branch']} (settings v{settings['version']}).")])
+                why = f' because {settings["branch"]} moved to {expect_commit[:12]} (auto-deploy)' if trigger == 'auto' and expect_commit else ''
+                self._log(conn, build, [('queued', 'system', f"Build #{number} queued by {actor} for {settings['repository_url']} @ {settings['branch']} (settings v{settings['version']}){why}.")])
                 conn.execute(table.update().where(table.c.id == build['id']).values(log_lines=build['log_lines']))
                 self._audit(conn, slug, 'build_requested', settings['version'], actor, {'build': number, 'branch': settings['branch']})
                 return public(self._build(conn, slug, number))
@@ -213,4 +214,10 @@ class BuildService:
                 if target:
                     values['state'] = target
             conn.execute(table.update().where(table.c.id == build_id).values(**values))
-            return {'state': values.get('state', build['state']), 'cancel_requested': build['cancel_requested']}
+            result = {'state': values.get('state', build['state']), 'cancel_requested': build['cancel_requested']}
+        if result['state'] == 'succeeded' and build['trigger'] == 'auto':
+            # Outside the build transaction: the build is recorded as succeeded whatever happens to the deployment request.
+            # If it cannot start now, the next branch poll retries (auto_deploy.WatchService.reconcile).
+            from backend.auto_deploy import WatchService
+            WatchService(self.service).reconcile(build['project'])
+        return result

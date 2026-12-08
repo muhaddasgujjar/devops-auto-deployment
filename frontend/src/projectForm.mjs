@@ -12,7 +12,7 @@ const RESERVED_ENV = /^(APP_REVISION|DEMO_MODE|DEMO_FAULT_FILE|KUBERNETES_.*)$/;
 const LIMITS = { port: [1024, 65535], replicas: [1, 5], cpu_millicores: [50, 2000], memory_mib: [64, 2048], max_error_percent: [0, 50], max_p95_ms: [50, 10000] };
 
 export function emptyForm() {
-  return { slug: '', display_name: '', repository_url: '', branch: '', root_directory: '', start_command: '',
+  return { slug: '', display_name: '', repository_url: '', branch: '', root_directory: '', start_command: '', auto_deploy: false,
     ...Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, String(v)])), env: [] };
 }
 
@@ -31,7 +31,7 @@ export function validFolder(value) {
 export function formFromProject(project) {
   return {
     slug: project.slug, display_name: project.display_name, repository_url: project.repository_url || '', branch: project.branch || '',
-    root_directory: project.root_directory || '', start_command: project.start_command || '',
+    root_directory: project.root_directory || '', start_command: project.start_command || '', auto_deploy: Boolean(project.auto_deploy),
     port: String(project.port), health_path: project.health_path, readiness_path: project.readiness_path,
     replicas: String(project.replicas), cpu_millicores: String(project.cpu_millicores), memory_mib: String(project.memory_mib),
     check_path: project.check_path ?? '/', max_error_percent: String(project.max_error_percent ?? 5), max_p95_ms: String(project.max_p95_ms ?? 1000),
@@ -101,6 +101,7 @@ export function toSettings(form) {
   return {
     display_name: form.display_name, repository_url: repo || null, branch: branch || null,
     root_directory: normalFolder(form.root_directory) || null, start_command: String(form.start_command || '').trim() || null,
+    auto_deploy: Boolean(form.auto_deploy),
     port: integer(form.port), health_path: form.health_path, readiness_path: form.readiness_path,
     replicas: integer(form.replicas), cpu_millicores: integer(form.cpu_millicores), memory_mib: integer(form.memory_mib),
     check_path: form.check_path, max_error_percent: integer(form.max_error_percent), max_p95_ms: integer(form.max_p95_ms),
@@ -114,6 +115,7 @@ export function createPayload(form) {
   if (!settings.repository_url) { delete body.repository_url; delete body.branch; }
   if (!settings.root_directory) delete body.root_directory;
   if (!settings.start_command) delete body.start_command;
+  if (!settings.auto_deploy) delete body.auto_deploy;
   return body;
 }
 
@@ -121,7 +123,7 @@ export function createPayload(form) {
 export function updatePayload(project, form) {
   const next = toSettings(form); const changes = {};
   for (const [key, value] of Object.entries(next)) {
-    const before = project[key] ?? null;
+    const before = key === 'auto_deploy' ? Boolean(project.auto_deploy) : project[key] ?? null;
     if (JSON.stringify(key === 'env' ? sortKeys(before || {}) : before) !== JSON.stringify(key === 'env' ? sortKeys(value) : value)) changes[key] = value;
   }
   if ('repository_url' in changes || 'branch' in changes) { changes.repository_url = next.repository_url; changes.branch = next.branch; }

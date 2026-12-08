@@ -6,17 +6,17 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 import test_state
-from test_project_secrets import ProjectSecretTests
+import test_project_secrets
 
 TOKEN = 'ghp_hunter2TestToken0123456789abcdefABCD'
 
 
 class RepoTokenTests(unittest.TestCase):
-    setUpClass = classmethod(ProjectSecretTests.setUpClass.__func__)
+    setUpClass = classmethod(test_project_secrets.ProjectSecretTests.setUpClass.__func__)
     tearDownClass = classmethod(test_state.PostgreSQLStateTests.tearDownClass.__func__)
     setUp = test_state.PostgreSQLStateTests.setUp
     tearDown = test_state.PostgreSQLStateTests.tearDown
-    role, project = ProjectSecretTests.role, ProjectSecretTests.project
+    role, project = test_project_secrets.ProjectSecretTests.role, test_project_secrets.ProjectSecretTests.project
 
     def put(self, token=TOKEN, role='developer', **extra):
         return self.client.put('/projects/shop-api/repository-token', json={'token': token, **extra}, headers=self.role(role))

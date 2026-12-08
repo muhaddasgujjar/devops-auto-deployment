@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, RepoToken, Session } from './types';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, RepoToken, AutoDeploy, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, secretErrors, repoTokenErrors } from './projectForm.mjs';
 import './style.css';
 
@@ -126,7 +126,7 @@ function MonitoringView({data}: {data: Data}) {
 
 // ---------------------------------------------------------------- Projects (settings only; no build/deploy yet)
 
-type FormState = { slug: string; display_name: string; repository_url: string; branch: string; root_directory: string; start_command: string; port: string; health_path: string; readiness_path: string;
+type FormState = { slug: string; display_name: string; repository_url: string; branch: string; root_directory: string; start_command: string; auto_deploy: boolean; port: string; health_path: string; readiness_path: string;
   replicas: string; cpu_millicores: string; memory_mib: string; check_path: string; max_error_percent: string; max_p95_ms: string;
   env: { name: string; value: string }[] };
 type FieldErrors = Record<string, string | string[] | undefined>;
@@ -149,7 +149,7 @@ function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { ses
   const [form, setForm] = useState<FormState>(() => (project ? formFromProject(project) : emptyForm()) as FormState);
   const [errors, setErrors] = useState<FieldErrors>({}); const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false); const [banner, setBanner] = useState(''); const [conflict, setConflict] = useState(false);
-  const set = (field: keyof FormState, value: string) => { const next = { ...form, [field]: value }; setForm(next); if (attempted) setErrors(validate(next, { creating })); };
+  const set = (field: keyof FormState, value: string | boolean) => { const next = { ...form, [field]: value }; setForm(next); if (attempted) setErrors(validate(next, { creating })); };
   const setEnv = (rows: FormState['env']) => { const next = { ...form, env: rows }; setForm(next); if (attempted) setErrors(validate(next, { creating })); };
   const input = (field: keyof FormState, props: Record<string, unknown> = {}) => <input id={'project-' + field} value={form[field] as string}
     onChange={event => set(field, event.target.value)} aria-invalid={Boolean(errors[field])} aria-describedby={errors[field] ? `project-${field}-error` : undefined} {...props}/>;
@@ -194,7 +194,10 @@ function ProjectEditor({ session, project, onSaved, onCancel, onExpired }: { ses
       <Field id="project-branch" label="Branch" error={errors.branch as string}>{input('branch', { placeholder: 'main', spellCheck: false })}</Field>
       <Field id="project-root_directory" label="App folder" help="Leave empty if the app is at the top of the repository. For a monorepo, the folder to build, such as apps/web." error={errors.root_directory as string}>{input('root_directory', { placeholder: 'apps/web', spellCheck: false, maxLength: 200 })}</Field>
       <Field id="project-start_command" label="Start command" help="Leave empty to detect it. Overrides the Procfile and package.json start script; $PORT is set. Ignored if the app has its own Dockerfile." error={errors.start_command as string}>{input('start_command', { placeholder: 'node dist/server.js', spellCheck: false, maxLength: 1000 })}</Field>
-    </div></fieldset>
+    </div>
+      <label className="toggle auto-deploy-toggle"><input type="checkbox" checked={form.auto_deploy} onChange={event => set('auto_deploy', event.target.checked)}/>
+        <span><strong>Deploy automatically</strong> when the branch gets a new commit. The platform checks the branch about once a minute, builds the new commit and, if the build succeeds, deploys it.</span></label>
+    </fieldset>
     <fieldset><legend>Runtime</legend><div className="form-grid three">
       <Field id="project-port" label="Container port" help="1024–65535" error={errors.port as string}>{input('port', { inputMode: 'numeric' })}</Field>
       <Field id="project-health_path" label="Health check path" error={errors.health_path as string}>{input('health_path', { spellCheck: false })}</Field>
@@ -294,6 +297,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     ['Repository', project.repository_url ? <code>{project.repository_url}</code> : <span className="not-recorded">No source yet</span>], ['Branch', project.branch || '—'],
     ['App folder', project.root_directory ? <code>{project.root_directory}/</code> : 'Repository root'],
     ['Start command', project.start_command ? <code>{project.start_command}</code> : 'Detected automatically'],
+    ['Deploy automatically', project.auto_deploy ? 'On, when the branch gets a new commit' : 'Off'],
     ['Container port', project.port], ['Health check path', <code>{project.health_path}</code>], ['Readiness path', <code>{project.readiness_path}</code>],
     ['Replicas', project.replicas], ['CPU', `${project.cpu_millicores} millicores`], ['Memory', `${project.memory_mib} MiB`],
     ['Release check', `GET ${project.check_path} · ≤ ${project.max_error_percent}% errors · p95 ≤ ${project.max_p95_ms} ms`],
@@ -315,6 +319,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
           : <Empty title="No variables">This project does not set any environment variables.</Empty>}</section>
     </div>}
     {!editing && <DeploymentsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
+    {!editing && project.auto_deploy && <AutoDeployStatus project={project} onExpired={onExpired}/>}
     {!editing && <BuildsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
     {!editing && <RepoTokenPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {!editing && <SecretsPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
@@ -608,6 +613,26 @@ function MembersPanel({ session, project, onExpired, onToast, onChanged }: { ses
       <button className="button primary" disabled={busy || !login.trim()}><Icon name="plus"/>Add member</button>
       <p className="field-help">People must have signed in once with GitHub before they can be added.</p></form>}
   </section>;
+}
+
+// Polled every 20 s while shown, so a new commit, build or waiting reason appears without a reload.
+function AutoDeployStatus({ project, onExpired }: { project: Project; onExpired: (message: string) => void }) {
+  const [status, setStatus] = useState<AutoDeploy | null>(null);
+  const path = `/projects/${encodeURIComponent(project.slug)}/auto-deploy`;
+  useEffect(() => {
+    let alive = true;
+    const load = () => api<AutoDeploy>(path).then(value => { if (alive) setStatus(value); })
+      .catch(failure => { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); });
+    void load(); const timer = window.setInterval(load, 20000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [path, onExpired]);
+  if (!status) return null;
+  return <div className={`notice inset auto-deploy-status ${status.error ? 'warning' : ''}`} role="status"><Icon name={status.error ? 'info' : 'refresh'}/><div>
+    <strong>Deploying automatically from {project.branch}</strong>
+    <p>{status.checked_at ? <>Checked {relative(status.checked_at)}{status.head_commit && <> · branch at <code>{short(status.head_commit, 12)}</code></>}
+      {status.triggered_commit && <> · last started a build for <code>{short(status.triggered_commit, 12)}</code> {relative(status.triggered_at!)}</>}.</>
+      : 'Waiting for the first check (about a minute).'}</p>
+    {status.error && <p>{status.error}</p>}</div></div>;
 }
 
 // The token is write-only like secrets; only the build worker ever receives it, to clone the repository.

@@ -232,6 +232,7 @@ class ProjectFields(Contract):
     max_p95_ms: int | None = Field(default=None, ge=50, le=10000)
     root_directory: str | None = None    # app folder inside the repository; None = repository root
     start_command: str | None = None     # overrides the detected start command (builds without a Dockerfile)
+    auto_deploy: bool | None = None      # build and deploy when the branch moves (polled by the build worker)
 
     # Field validators (not a model validator) so every invalid field is reported in one response.
     _env = field_validator('env')(check_env)
@@ -261,6 +262,7 @@ class ProjectCreate(ProjectFields):
     check_path: HttpPath = '/'
     max_error_percent: int = Field(default=5, ge=0, le=50)
     max_p95_ms: int = Field(default=1000, ge=50, le=10000)
+    auto_deploy: bool = False
 
     @model_validator(mode='after')
     def available_name(self):
@@ -280,7 +282,7 @@ class ProjectUpdate(ProjectFields):
         if not (self.model_fields_set - {'expected_version'}):
             raise ValueError('Supply at least one field to change')
         for name in ('display_name', 'port', 'health_path', 'readiness_path', 'replicas', 'cpu_millicores', 'memory_mib', 'env',
-                     'check_path', 'max_error_percent', 'max_p95_ms'):
+                     'check_path', 'max_error_percent', 'max_p95_ms', 'auto_deploy'):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f'{name} cannot be cleared')
         if ('repository_url' in self.model_fields_set) != ('branch' in self.model_fields_set):
@@ -342,6 +344,22 @@ class BuildLogLine(Contract):
     @classmethod
     def printable(cls, value):
         return value.replace('\x00', '')
+
+
+class WatchClaim(Contract):
+    interval_seconds: int = Field(ge=30, le=86400)
+
+
+class WatchReport(Contract):
+    """What the build worker saw on a project branch: its head commit, or why it could not read it."""
+    commit: str | None = Field(default=None, pattern=r'^[0-9a-f]{40}$')
+    error: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode='after')
+    def one_of(self):
+        if (self.commit is None) == (self.error is None):
+            raise ValueError('Report either the commit or the error')
+        return self
 
 
 class BuildEvent(Contract):

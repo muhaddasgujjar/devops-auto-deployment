@@ -188,9 +188,44 @@ Verified on 2026-12-08 in the local lab:
   wording, and the token appeared in no build, worker or API log.
 - After removing the token, the next build cloned without credentials.
 
-## Not done yet
-More stacks (Go, Java, Ruby), automatic deploys, SSH deploy keys and isolated build sandboxes.
+## Deploy automatically (polling)
 
-Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL),
+A project with **Deploy automatically** on (setting `auto_deploy`, off by default) is built and
+deployed when its branch gets a new commit. The platform stays local, so there are no webhooks.
+Instead, the build worker polls between builds:
+
+1. About every `watch_seconds` (builder config, default 60; `0` turns polling off), the worker
+   calls `POST /builder/watch/claim`. The API returns the opted-in projects that are due. Each
+   claim is an atomic upsert on `project_watch`, so two workers never poll the same project at
+   once.
+2. The worker reads the branch head with `git ls-remote`, using the same isolated git, public-host
+   check and repository token as a build. It never clones. It reports
+   `POST /builder/watch/{slug}` with `{commit}` or `{error}`. The error is the worker's own
+   wording, never git output.
+3. The API requests a build (`trigger: auto`, requested by `auto-deploy`) unless:
+   - a build is running;
+   - that commit already has a successful build;
+   - or that commit was already tried. A failed commit is not retried until the branch moves.
+4. When an auto build succeeds and is the project's newest build, the API requests a deployment
+   through the normal path, with every existing rule applied. If it can't start (for example, a
+   deployment is in progress), the reason is shown and the next poll tries again. A build that
+   was ever deployed is never deployed again automatically, so a rollback stays rolled back.
+   Manual builds are never deployed automatically.
+
+Polling state lives in `project_watch` (last check, branch head, last triggered commit, waiting
+reason), not in the settings, so polls don't add settings versions or history entries.
+`GET /projects/{slug}/auto-deploy` returns it. The project page shows it while auto-deploy is on.
+
+Verified on 2026-12-09 in the local lab with `render-examples/flask-hello-world`:
+- I created the project with auto-deploy on and never pressed Build.
+- The poller started build #1, which scanned clean, deployed automatically and served
+  "Hello, World!".
+- The next poll did nothing.
+
+## Not done yet
+More stacks (Go, Java, Ruby), webhooks (once the platform is publicly reachable), SSH deploy keys
+and isolated build sandboxes.
+
+Tests: `backend_tests/test_project_builds.py` (9, PostgreSQL), `backend_tests/test_auto_deploy.py` (6, PostgreSQL),
 `backend_tests/test_repo_tokens.py` (7, PostgreSQL) and `backend_tests/test_build_worker.py`
-(29, with a real local Git repository and stand-ins for Docker and Trivy).
+(31, with a real local Git repository and stand-ins for Docker and Trivy).

@@ -377,3 +377,44 @@ class RunnerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WatchTests(unittest.TestCase):
+    """The branch poller: reads heads with git ls-remote and reports them; never clones, never leaks the token."""
+    setUp, tearDown, repo, worker, APP = WorkerTests.setUp, WorkerTests.tearDown, WorkerTests.repo, WorkerTests.worker, WorkerTests.APP
+    class WatchApi(FakeApi):
+        def __init__(self, items):
+            super().__init__(); self.items, self.reports, self.claims = items, [], 0
+        def post(self, path, json=None):
+            if path == '/builder/watch/claim':
+                self.claims += 1; return FakeResponse(200, self.items)
+            if path.startswith('/builder/watch/'):
+                self.reports.append((path.rsplit('/', 1)[1], json)); return FakeResponse(200, {'action': 'none'})
+            return super().post(path, json)
+
+    def test_reports_the_branch_head_and_errors_and_is_throttled(self):
+        url, commit = self.repo(self.APP)
+        token = 'ghp_hunter2TestToken0123456789abcdef'
+        api = self.WatchApi([{'project': 'shop-api', 'repository_url': url, 'branch': 'main',
+                              'repository_credentials': {'username': 'x-access-token', 'token': token}},
+                             {'project': 'other', 'repository_url': url, 'branch': 'missing'}])
+        runner = ToolRunner()
+        worker = self.worker(api, runner)
+        clock = iter([100.0, 100.0, 105.0, 200.0, 200.0])
+        self.assertEqual(worker.watch(now=lambda: next(clock)), 2)
+        self.assertEqual(api.reports[0], ('shop-api', {'commit': commit}))
+        self.assertEqual(api.reports[1][0], 'other')
+        self.assertIn("Branch 'missing' was not found", api.reports[1][1]['error'])
+        self.assertEqual(worker.watch(now=lambda: next(clock)), 0, 'not again within 15 seconds')
+        self.assertEqual(api.claims, 1)
+        self.assertEqual(worker.watch(now=lambda: next(clock)), 2)
+        self.assertFalse(any('clone' in c for c in runner.commands))
+        self.assertFalse(any(token in x for c in runner.commands for x in c))
+        self.assertEqual(list(self.root.glob('release-watch-*')), [], 'temporary folders are removed')
+
+    def test_polling_can_be_turned_off(self):
+        api = self.WatchApi([])
+        worker = BuildWorker({'work_dir': str(self.root), 'scan': 'required', 'watch_seconds': 0}, client=api, runner=ToolRunner(),
+                             resolve=public_dns, allow_file_urls=True, which=lambda n: '/usr/bin/' + n)
+        self.assertEqual(worker.watch(), 0)
+        self.assertEqual(api.claims, 0)

@@ -29,7 +29,8 @@ from backend import buildpacks
 
 DEFAULTS = {'work_dir': None, 'registry': None, 'push': False, 'scan': 'required', 'docker': 'docker', 'trivy': 'trivy',
             'ls_remote_timeout': 30, 'clone_timeout': 180, 'build_timeout': 900, 'scan_timeout': 600,
-            'max_source_mb': 200, 'max_source_files': 20000, 'idle_seconds': 3}
+            'max_source_mb': 200, 'max_source_files': 20000, 'idle_seconds': 3,
+            'watch_seconds': 60}   # how often each auto-deploy project's branch is read; 0 turns polling off
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
 GIT_OPTIONS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'credential.helper=',
                '-c', 'core.symlinks=false', '-c', 'init.templateDir=', '-c', 'submodule.recurse=false',
@@ -164,6 +165,17 @@ class Runner:
             process.stdout.close()
 
 
+class QuietReport:
+    """Stands in for a Reporter while polling branches: nothing is sent, but secrets are still collected for masking."""
+    cancel_requested = False
+    def __init__(self):
+        self.secrets, self.lines = [], []
+    def log(self, stream, line, stage=None):
+        self.lines.append(line)
+    def tick(self):
+        pass
+
+
 class Reporter:
     """Buffers log lines and reports state to the API. Every report renews the build lease."""
     def __init__(self, client, build, path=None, stage='fetching', stages=('building', 'scanning')):
@@ -230,17 +242,8 @@ class BuildWorker:
         return self.runner.run(args, on_line=on_line, timeout=timeout, cwd=cwd, env=env,
                                should_stop=lambda: report.cancel_requested, tick=report.tick)
 
-    def fetch(self, build, workdir, report):
-        url, branch = build['repository_url'], build['branch']
-        if not (self.allow_file_urls and url.startswith('file://')):
-            addresses = check_repository_host(url, self.resolve)
-            report.log('system', f'Repository host {urlsplit(url).hostname} resolves to public address(es) {", ".join(addresses[:3])}.')
-        home = workdir / 'home'; home.mkdir()
-        env, options = git_env(home), GIT_OPTIONS + (['-c', 'protocol.file.allow=always'] if self.allow_file_urls else [])
-        credentials = build.get('repository_credentials')
-        if credentials:
-            env, options = with_repository_token(env, options, url, credentials, report)
-            report.log('system', 'Using the project repository token (read-only access; it is not passed to the build).')
+    def branch_head(self, url, branch, env, options, report, credentials=False):
+        """The commit the branch points at, read with `git ls-remote` (no clone). Raises BuildFailure with a plain reason."""
         report.log('system', f'Resolving branch {branch} ...')
         output = []
         try:
@@ -259,7 +262,21 @@ class BuildWorker:
         match = next((m for m in (re.fullmatch(r'([0-9a-f]{40})\s+refs/heads/(.+)', x) for x in output) if m and m[2] == branch), None)
         if not match:
             raise BuildFailure('fetching', f"Branch '{branch}' was not found in the repository.")
-        commit, source = match[1], workdir / 'source'
+        return match[1]
+
+    def fetch(self, build, workdir, report):
+        url, branch = build['repository_url'], build['branch']
+        if not (self.allow_file_urls and url.startswith('file://')):
+            addresses = check_repository_host(url, self.resolve)
+            report.log('system', f'Repository host {urlsplit(url).hostname} resolves to public address(es) {", ".join(addresses[:3])}.')
+        home = workdir / 'home'; home.mkdir()
+        env, options = git_env(home), GIT_OPTIONS + (['-c', 'protocol.file.allow=always'] if self.allow_file_urls else [])
+        credentials = build.get('repository_credentials')
+        if credentials:
+            env, options = with_repository_token(env, options, url, credentials, report)
+            report.log('system', 'Using the project repository token (read-only access; it is not passed to the build).')
+        commit = self.branch_head(url, branch, env, options, report, bool(credentials))
+        source = workdir / 'source'
         report.log('system', f'{branch} is at {commit[:12]}. Cloning (shallow, no submodules) ...')
         tail = deque(maxlen=200)
         try:
@@ -458,7 +475,39 @@ class BuildWorker:
         response = self.client.post('/builder/claim')
         response.raise_for_status()
         build = response.json()
-        return self.process(build) if build else 'idle'
+        if build:
+            return self.process(build)
+        return 'watched' if self.watch() else 'idle'
+
+    def watch(self, now=time.monotonic):
+        """Read the branch head of each auto-deploy project that is due, and report it. Returns how many were read."""
+        interval = self.config['watch_seconds']
+        if not interval or now() - getattr(self, '_last_watch', -1e9) < min(15, interval):
+            return 0
+        self._last_watch = now()
+        response = self.client.post('/builder/watch/claim', json={'interval_seconds': max(30, interval)})
+        response.raise_for_status()
+        for item in response.json():
+            report = QuietReport()
+            body = {}
+            workdir = Path(tempfile.mkdtemp(prefix='release-watch-', dir=self.config['work_dir']))
+            try:
+                url = item['repository_url']
+                if not (self.allow_file_urls and url.startswith('file://')):
+                    check_repository_host(url, self.resolve)
+                home = workdir / 'home'; home.mkdir()
+                env, options = git_env(home), GIT_OPTIONS + (['-c', 'protocol.file.allow=always'] if self.allow_file_urls else [])
+                credentials = item.get('repository_credentials')
+                if credentials:
+                    env, options = with_repository_token(env, options, url, credentials, report)
+                body = {'commit': self.branch_head(url, item['branch'], env, options, report, bool(credentials))}
+            except BuildFailure as failure:
+                body = {'error': failure.reason[:500]}
+            finally:
+                remove_tree(workdir)
+            # The reason is the worker's own wording, never git output, so it cannot carry the token.
+            self.client.post(f"/builder/watch/{item['project']}", json=body).raise_for_status()
+        return len(response.json())
 
 
 def main():
@@ -476,7 +525,7 @@ def main():
         except httpx.HTTPError:
             outcome = 'api_unavailable'
         print(json.dumps({'at': datetime.now(timezone.utc).isoformat(), 'outcome': outcome}), flush=True)
-        if outcome in ('idle', 'api_error', 'api_unavailable'):
+        if outcome in ('idle', 'watched', 'api_error', 'api_unavailable'):
             stop.wait(DEFAULTS['idle_seconds'])
 
 

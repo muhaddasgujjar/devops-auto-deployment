@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
                                ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate,
-                               SecretName, SecretSet, RepoTokenSet, check_secret_name)
+                               SecretName, SecretSet, RepoTokenSet, WatchClaim, WatchReport, check_secret_name)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
@@ -25,6 +25,7 @@ from backend.deployments import DeploymentNotFound, DeploymentService
 from backend.accounts import AccountService, Identity
 from backend.secrets_store import SecretNotFound, SecretService, SecretsUnavailable
 from backend.repo_tokens import RepoTokenNotFound, RepoTokenService
+from backend.auto_deploy import WatchService
 from backend.github_auth import mount_github
 
 
@@ -256,6 +257,11 @@ def create_app(settings=None, github_transport=None):
         allowed(request, ident, slug, 'develop')
         return SecretService(request.app.state.service).remove(slug, name, ident.actor)
 
+    @app.get('/projects/{slug}/auto-deploy')
+    def auto_deploy_status(request: Request, slug: ProjectSlug, ident=Depends(person)):
+        allowed(request, ident, slug, 'view')
+        return WatchService(request.app.state.service).status(slug)
+
     # A private repository's read-only token: write-only like secrets, and only ever handed to the build worker.
     @app.get('/projects/{slug}/repository-token')
     def repository_token(request: Request, slug: ProjectSlug, ident=Depends(person)):
@@ -349,6 +355,16 @@ def create_app(settings=None, github_transport=None):
     @app.post('/builder/claim')
     def builder_claim(request: Request, actor=Depends(builder)):
         return BuildService(request.app.state.service).claim(actor)
+
+    @app.post('/builder/watch/claim')
+    async def builder_watch_claim(request: Request, actor=Depends(builder)):
+        envelope = parse(await body(request), WatchClaim)
+        return await run_in_threadpool(WatchService(request.app.state.service).claim_due, envelope.interval_seconds)
+
+    @app.post('/builder/watch/{slug}')
+    async def builder_watch_report(slug: ProjectSlug, request: Request, actor=Depends(builder)):
+        envelope = parse(await body(request), WatchReport)
+        return await run_in_threadpool(WatchService(request.app.state.service).report, slug, envelope.commit, envelope.error)
 
     @app.post('/builder/builds/{build_id}/events')
     async def builder_event(build_id: str, request: Request, actor=Depends(builder)):

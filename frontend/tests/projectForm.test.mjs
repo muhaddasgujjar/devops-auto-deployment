@@ -128,3 +128,15 @@ test('repository token checks match the API and never repeat the token', () => {
   assert.ok(repoTokenErrors(token, 'bad user'));
   for (const bad of [token + ' extra', token + String.fromCharCode(10)]) assert.ok(!repoTokenErrors(bad).includes('hunter2'));
 });
+
+test('auto-deploy is off unless chosen, and only a real change is sent', () => {
+  const form = { ...emptyForm(), slug: 'shop', display_name: 'Shop' };
+  assert.equal('auto_deploy' in createPayload(form), false);
+  assert.equal(createPayload({ ...form, auto_deploy: true }).auto_deploy, true);
+  const project = { slug: 'shop', display_name: 'Shop', port: 8080, health_path: '/healthz', readiness_path: '/readyz', replicas: 2,
+    cpu_millicores: 250, memory_mib: 256, env: {}, check_path: '/', max_error_percent: 5, max_p95_ms: 1000, auto_deploy: false };
+  const loaded = formFromProject(project);
+  assert.equal(loaded.auto_deploy, false);
+  assert.deepEqual(updatePayload({ ...project, version: 3 }, { ...loaded, auto_deploy: true }), { expected_version: 3, auto_deploy: true });
+  assert.equal(updatePayload({ ...project, auto_deploy: true }, { ...loaded, auto_deploy: true }), null);
+});
