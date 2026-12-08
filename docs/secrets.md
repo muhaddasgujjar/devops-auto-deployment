@@ -78,11 +78,31 @@ hashes), and back up the keys separately from the database.
 and old values stay readable while their key is listed. After every secret has been set again,
 the old key can be removed.
 
+## In the console
+
+The project page has a **Secrets** panel (between Builds and Members), built on the endpoints above.
+
+- Everyone with access sees each secret's name, who set it last and when. Values show as dots;
+  the panel never receives one.
+- Developers add a secret with a name and a value. The value field is a password field, or a
+  text area for multi-line values such as PEM keys. Names are uppercased as you type. The panel
+  checks the API's rules before sending: reserved names, clashes with plain environment
+  variables, duplicates, 50 secrets, 16 KiB counted in bytes, no NUL. Messages never repeat the
+  value.
+- **Replace** locks the name and asks for a new value. **Remove** asks for confirmation in the row
+  (no browser dialog).
+- After a change, a notice says it applies on the next deployment. When a version is live, it
+  offers **Redeploy build #N**, which deploys the live build again with the new values.
+- The change history shows "Secret X added / replaced / removed", never a value.
+
+Verified in Chrome on 2026-12-08 (`flask-tutorial`): a reserved name was refused; `SECRET_KEY`
+was added; Redeploy went live with the pod referencing `app-secrets-<hash>` (no value in the pod
+spec, the right value inside the container); then replaced and removed.
+
 ## Not done yet
 
 - Build-time secrets (for example a token for a private package registry). Secrets reach the
   running app only, never `docker build`.
-- A portal screen for secrets. Today they are managed through the API.
 - Reading a value back, or showing a fingerprint of it. This is deliberate: a value is set,
   never shown.
 - The deploy worker writes the manifest, including Secret data, to its temporary work folder

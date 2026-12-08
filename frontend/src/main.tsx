@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
 import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, Session } from './types';
-import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors } from './projectForm.mjs';
+import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, Session } from './types';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, secretErrors } from './projectForm.mjs';
 import './style.css';
 
 const iconPaths: Record<string, ReactNode> = {
@@ -316,6 +316,7 @@ function ProjectDetail({ session, slug, onExpired, onToast }: { session: Session
     </div>}
     {!editing && <DeploymentsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
     {!editing && <BuildsPanel session={session} project={project} onExpired={onExpired} onToast={onToast}/>}
+    {!editing && <SecretsPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {!editing && <MembersPanel session={session} project={project} onExpired={onExpired} onToast={onToast} onChanged={() => void load()}/>}
     {project.access?.can_own && history && <section className="section-panel"><div className="section-heading"><div><h2>Change history</h2><p>Every change with who made it. Owners only.</p></div></div>
       <div className="audit-list">{history.map(entry => <article key={entry.id} className="audit-entry"><time>{date(entry.created_at)}</time><div>
@@ -605,6 +606,100 @@ function MembersPanel({ session, project, onExpired, onToast, onChanged }: { ses
       <select aria-label="Role for the new member" value={role} onChange={event => setRole(event.target.value as ProjectMember['role'])}><option value="developer">Developer</option><option value="viewer">Viewer</option><option value="owner">Owner</option></select>
       <button className="button primary" disabled={busy || !login.trim()}><Icon name="plus"/>Add member</button>
       <p className="field-help">People must have signed in once with GitHub before they can be added.</p></form>}
+  </section>;
+}
+
+// Secrets are write-only: the API never returns a value, so this panel only lists names and who changed them.
+function SecretsPanel({ session, project, onExpired, onToast, onChanged }: { session: Session; project: Project; onExpired: (message: string) => void; onToast: (message: string) => void; onChanged?: () => void }) {
+  const [secrets, setSecrets] = useState<ProjectSecret[] | null>(null); const [error, setError] = useState('');
+  const [name, setName] = useState(''); const [value, setValue] = useState(''); const [multiline, setMultiline] = useState(false);
+  const [replacing, setReplacing] = useState(false); const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false); const [removing, setRemoving] = useState(''); const [pending, setPending] = useState(false);
+  const [liveBuild, setLiveBuild] = useState<number | null>(null);
+  const developer = Boolean(project.access?.can_develop) && project.state === 'active';
+  const slug = encodeURIComponent(project.slug); const base = `/projects/${slug}/secrets`;
+  const valueBox = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const load = useCallback(async () => {
+    try {
+      const [list, deployments] = await Promise.all([api<ProjectSecret[]>(base), api<ProjectDeployment[]>(`/projects/${slug}/deployments`)]);
+      setSecrets(list); setLiveBuild(deployments.find(item => item.state === 'live')?.build_number ?? null);
+    } catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError((failure as Error).message); }
+  }, [base, slug, onExpired]);
+  useEffect(() => { void load(); }, [load]);
+  function failed(failure: unknown) {
+    if (failure instanceof ApiError && failure.status === 401) { onExpired(failure.message); return; }
+    if (failure instanceof ApiError && failure.status === 503) { setError('Secrets are not enabled on this platform. The operator must configure an encryption key.'); return; }
+    if (failure instanceof ApiError && failure.status === 422 && Array.isArray(failure.detail)) {
+      const fields: Record<string, string> = {};
+      for (const item of failure.detail as { field?: string; message: string }[]) fields[String(item.field || '').includes('name') ? 'name' : 'value'] = item.message;
+      setErrors(fields); return;
+    }
+    setError((failure as Error).message);
+  }
+  function startReplace(secret: string) {
+    setName(secret); setValue(''); setReplacing(true); setErrors({}); setError('');
+    window.setTimeout(() => valueBox.current?.focus(), 0);
+  }
+  function reset() { setName(''); setValue(''); setReplacing(false); setErrors({}); setMultiline(false); }
+  async function save(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    const clean = name.trim();
+    const found = secretErrors(clean, value, { existing: (secrets || []).map(s => s.name), replacing, env: project.env });
+    setErrors(found); setError('');
+    if (Object.keys(found).length) return;
+    setBusy(true);
+    try {
+      const saved = await api<{ name: string; replaced: boolean }>(`${base}/${encodeURIComponent(clean)}`,
+        { method: 'PUT', headers: writeHeaders(session), body: JSON.stringify({ value }) });
+      onToast(saved.replaced ? `${clean} replaced` : `${clean} added`); reset(); setPending(true); await load(); onChanged?.();
+    } catch (failure) { failed(failure); } finally { setBusy(false); }
+  }
+  async function remove(secret: string) {
+    setBusy(true); setError('');
+    try { await api(`${base}/${encodeURIComponent(secret)}/remove`, { method: 'POST', headers: writeHeaders(session) }); onToast(`${secret} removed`); setRemoving(''); setPending(true); await load(); onChanged?.(); }
+    catch (failure) { failed(failure); } finally { setBusy(false); }
+  }
+  async function redeploy() {
+    if (liveBuild === null) return;
+    setBusy(true); setError('');
+    try { const deployment = await startDeployment(session, project.slug, liveBuild); onToast(`Deployment #${deployment.number} queued`); window.location.hash = `/projects/${project.slug}/deployments/${deployment.number}`; }
+    catch (failure) { failed(failure); } finally { setBusy(false); }
+  }
+  const valueProps = { id: 'secret-value', ref: valueBox, value, autoComplete: 'new-password', spellCheck: false,
+    'aria-invalid': Boolean(errors.value), 'aria-describedby': errors.value ? 'secret-value-error' : 'secret-value-help',
+    onChange: (event: { target: { value: string } }) => setValue(event.target.value) };
+  return <section className="section-panel" aria-labelledby="secrets-heading">
+    <div className="section-heading"><div><h2 id="secrets-heading">Secrets</h2><p>Encrypted values passed to the app as environment variables. Nobody can read a value back, here or through the API.</p></div><Icon name="lock"/></div>
+    {error && <div className="form-error inset" role="alert"><Icon name="info"/><span>{error}</span></div>}
+    {pending && <div className="notice inset"><Icon name="info"/><div><strong>Applies on the next deployment</strong>
+      <p>The running version keeps the values it started with.{liveBuild !== null && developer ? ' Redeploy the live build to use the new values now.' : ''}</p>
+      {liveBuild !== null && developer && <button type="button" className="button secondary" disabled={busy} onClick={() => void redeploy()}><Icon name="arrow"/>Redeploy build #{liveBuild}</button>}</div></div>}
+    {!secrets ? <div className="skeleton" aria-label="Loading secrets"><span/></div> : secrets.length ? <ul className="member-list secret-list">{secrets.map(secret =>
+      <li key={secret.name}><span className="member-avatar placeholder" aria-hidden="true"><Icon name="lock"/></span>
+        <div className="member-name"><strong><code>{secret.name}</code></strong><span className="subtle">Set by {secret.updated_by} · {date(secret.updated_at)}</span></div>
+        <span className="secret-mask" aria-label="Value hidden">••••••••</span>
+        {developer && (removing === secret.name
+          ? <span className="confirm-inline"><span>Remove {secret.name}?</span>
+              <button type="button" className="button danger small" disabled={busy} onClick={() => void remove(secret.name)}>Remove</button>
+              <button type="button" className="button secondary small" disabled={busy} onClick={() => setRemoving('')}>Keep</button></span>
+          : <><button type="button" className="button secondary small" disabled={busy} onClick={() => startReplace(secret.name)}>Replace</button>
+              <button type="button" className="icon-button" disabled={busy} aria-label={`Remove ${secret.name}`} title="Remove secret" onClick={() => setRemoving(secret.name)}><Icon name="close"/></button></>)}
+      </li>)}</ul> : <Empty title="No secrets">{developer ? 'Add a database URL, API token or signing key below.' : 'This project has no secrets.'}</Empty>}
+    {developer && <form className="secret-form" onSubmit={save} noValidate>
+      <h3>{replacing ? <>Replace <code>{name}</code></> : 'Add a secret'}</h3>
+      <div className="form-grid">
+        <Field id="secret-name" label="Name" help="UPPER_SNAKE_CASE, for example DATABASE_URL" error={errors.name}>
+          <input id="secret-name" value={name} disabled={replacing} onChange={event => setName(event.target.value.toUpperCase())} placeholder="DATABASE_URL"
+            autoComplete="off" spellCheck={false} maxLength={64} aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? 'secret-name-error' : undefined}/></Field>
+        <div className={`field ${errors.value ? 'has-error' : ''}`}><label htmlFor="secret-value">Value</label>
+          {multiline ? <textarea {...valueProps} rows={5} className="secret-textarea"/> : <input {...valueProps} type="password"/>}
+          {errors.value ? <span className="field-error" id="secret-value-error" role="alert">{errors.value}</span>
+            : <span className="field-help" id="secret-value-help">Up to 16 KiB. Stored encrypted; you will not see it again.</span>}
+          <label className="toggle"><input type="checkbox" checked={multiline} onChange={event => setMultiline(event.target.checked)}/>Multi-line value (for example a PEM key)</label></div>
+      </div>
+      <div className="form-actions">{replacing && <button type="button" className="button secondary" onClick={reset}>Cancel</button>}
+        <button className="button primary" disabled={busy}><Icon name={replacing ? 'edit' : 'plus'}/>{busy ? 'Saving…' : replacing ? 'Replace value' : 'Add secret'}</button></div>
+    </form>}
   </section>;
 }
 

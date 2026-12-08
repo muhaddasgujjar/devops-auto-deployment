@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSteps, duration, deploySteps } from '../src/presentation.mjs';
-import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch, normalFolder } from '../src/projectForm.mjs';
+import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, validRepository, validBranch, normalFolder, secretErrors } from '../src/projectForm.mjs';
 
 const project = { slug: 'shop-api', display_name: 'Shop API', version: 4, repository_url: 'https://github.com/acme/shop.git', branch: 'main',
   port: 3000, health_path: '/healthz', readiness_path: '/readyz', replicas: 2, cpu_millicores: 250, memory_mib: 256, env: { B: '2', A: '1' },
@@ -96,4 +96,22 @@ test('app folder and start command follow the API rules and are sent only when s
     { expected_version: 4, root_directory: null, start_command: null }, 'clearing sends null');
   assert.equal(updatePayload(saved, formFromProject(saved)), null, 'unchanged settings send nothing');
   assert.equal(serverErrors([{ field: 'root_directory', message: 'bad' }]).root_directory, 'bad');
+});
+
+test('secret names and values follow the API rules, and messages never echo the value', () => {
+  assert.deepEqual(secretErrors('DATABASE_URL', 'postgres://u:p@db/x'), {});
+  for (const name of ['database_url', '1ABC', 'A-B', 'PORT', 'APP_REVISION', 'KUBERNETES_X', 'X'.repeat(65)])
+    assert.ok(secretErrors(name, 'v').name, name);
+  assert.ok(secretErrors('LOG_LEVEL', 'v', { env: { LOG_LEVEL: 'info' } }).name, 'clash with plain env');
+  assert.ok(secretErrors('API_TOKEN', 'v', { existing: ['API_TOKEN'] }).name, 'adding an existing name');
+  assert.deepEqual(secretErrors('API_TOKEN', 'v', { existing: ['API_TOKEN'], replacing: true }), {}, 'replacing is allowed');
+  assert.ok(secretErrors('NEW', 'v', { existing: Array.from({ length: 50 }, (_, i) => `S${i}`) }).name, 'at most 50');
+  assert.ok(secretErrors('A', '').value);
+  assert.ok(secretErrors('A', 'x'.repeat(16 * 1024 + 1)).value);
+  assert.ok(secretErrors('A', 'é'.repeat(8193)).value, 'the limit counts bytes, not characters');
+  assert.ok(secretErrors('A', 'a' + String.fromCharCode(0) + 'b').value);
+  const multiLine = '-----BEGIN KEY-----' + String.fromCharCode(10) + 'abc' + String.fromCharCode(10) + '-----END KEY-----';
+  assert.deepEqual(secretErrors('SIGNING_KEY', multiLine), {}, 'multi-line values are fine');
+  const secret = 'hunter2-super-secret';
+  for (const message of Object.values(secretErrors('bad name', secret + String.fromCharCode(0)))) assert.ok(!message.includes(secret));
 });

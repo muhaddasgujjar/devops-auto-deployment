@@ -140,3 +140,24 @@ export function serverErrors(detail) {
   }
   return errors;
 }
+
+// Mirrors check_secret_name / SecretSet in backend/contracts.py. Never echoes the value in a message.
+export const SECRET_MAX_BYTES = 16 * 1024;
+/**
+ * @param {string} name @param {string} value
+ * @param {{ existing?: string[], replacing?: boolean, env?: Record<string, string> }} [options]
+ * @returns {Record<string, string>}
+ */
+export function secretErrors(name, value, { existing = [], replacing = false, env = {} } = {}) {
+  const errors = {};
+  if (!ENV_NAME.test(name)) errors.name = 'Use UPPER_SNAKE_CASE, starting with a letter or _, up to 64 characters.';
+  else if (RESERVED_ENV.test(name) || name === 'PORT') errors.name = 'This name is reserved by the platform.';
+  else if (name in env) errors.name = 'This name is already a plain environment variable. Remove it from the settings first.';
+  else if (!replacing && existing.includes(name)) errors.name = 'This secret already exists. Use Replace to change its value.';
+  else if (!replacing && existing.length >= 50) errors.name = 'A project can have at most 50 secrets.';
+  const bytes = new TextEncoder().encode(value).length;
+  if (!value) errors.value = 'Enter a value.';
+  else if (bytes > SECRET_MAX_BYTES) errors.value = 'The value is larger than 16 KiB.';
+  else if (value.includes('\0')) errors.value = 'The value cannot contain a NUL character.';
+  return errors;
+}

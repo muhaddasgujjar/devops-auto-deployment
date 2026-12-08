@@ -95,6 +95,9 @@ const auditActions = {
   member_added: d => `${d.login} added as ${d.role}`,
   member_role_changed: d => `${d.login} changed from ${d.previous} to ${d.role}`,
   member_removed: d => `${d.login} removed (was ${d.role})`,
+  secret_added: d => `Secret ${d.name} added`,
+  secret_changed: d => `Secret ${d.name} replaced`,
+  secret_removed: d => `Secret ${d.name} removed`,
 };
 /** Plain-language title for a project history entry; unknown actions show their raw name rather than a guess. */
 export function auditTitle(entry) {
