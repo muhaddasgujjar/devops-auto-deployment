@@ -1,5 +1,8 @@
 # DevOps auto-deployment
 
+**Run it on your computer:** follow [docs/RUN_LOCALLY.md](docs/RUN_LOCALLY.md). After the tools are installed,
+it is three commands: `python scripts/local_dev.py check`, then `up`, then `run`.
+
 The current merged implementation is published on GitHub's
 [`main` branch](https://github.com/muhaddasgujjar/devops-auto-deployment/tree/main).
 Prior remote history is retained through a merge; the current canonical source
