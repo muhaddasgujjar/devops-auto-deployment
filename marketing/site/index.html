@@ -46,12 +46,13 @@
   <div class="wrap">
     <a href="#/" class="brand" aria-label="Release Lab home"><svg><use href="#logo"/></svg>release<span class="light">lab</span></a>
     <nav class="nav-links" aria-label="Main">
-      <a href="#/product" data-r="product">Product</a>
-      <a href="#/features" data-r="features">Features</a>
+      <a href="#/" data-r="home">Home</a>
+      <a href="#/services" data-r="services">Services</a>
+      <a href="#/how" data-r="how">How it works</a>
+      <a href="#/playground" data-r="playground">Playground</a>
       <a href="#/pricing" data-r="pricing">Pricing</a>
-      <a href="#/docs" data-r="docs">Docs</a>
-      <a href="#/changelog" data-r="changelog">Changelog</a>
-      <a href="#/company" data-r="company">Company</a>
+      <a href="#/about" data-r="about">About</a>
+      <a href="#/contact" data-r="contact">Contact</a>
     </nav>
     <div class="nav-cta">
       <a class="btn ghost" href="/" data-lab="signin">Sign in</a>
@@ -63,49 +64,102 @@
 <main>
 <!-- ======================= HOME ======================= -->
 <div class="page" data-page="home">
-  <section class="hero">
-    <div class="bg-grid"></div><div class="blob a"></div><div class="blob b"></div>
+  <section class="hero hero2" id="hero">
+    <canvas class="net" id="net" aria-hidden="true"></canvas>
+    <div class="blob a"></div><div class="blob b"></div>
     <div class="wrap hero-grid">
-      <div>
-        <span class="pill rv"><b>NEW</b> Builds without a Dockerfile</span>
+      <div class="hero-copy">
+        <a class="pill rv" href="#/changelog"><b>NEW</b> Sign up with a password, Google or GitHub <svg class="arrow"><use href="#arrow"/></svg></a>
         <h1 class="rv d1">Bring your code.<br>We'll <span class="swap" id="swap"><span>build</span></span> it.</h1>
-        <p class="lead rv d2">Release Lab turns a repository into a running, verified deployment. Every release is checked through its public address, and rolled back automatically when it misbehaves.</p>
-        <div class="ctas rv d3">
-          <a class="btn primary lg" href="/#/projects" data-lab="console">Deploy your first project <svg class="arrow"><use href="#arrow"/></svg></a>
-          <a class="btn ghost lg" href="#/product">See how it works</a>
+        <p class="lead rv d2">Release Lab puts your app online, tests it with real requests, and brings the previous version back by itself if something breaks. Try it right here: pick a sample and press Deploy.</p>
+
+        <div class="try rv d3" id="try">
+          <div class="try-label"><span class="live-dot"></span>Try it now. No account needed.</div>
+          <div class="try-pick" id="tryPick" role="radiogroup" aria-label="Sample project">
+            <button type="button" role="radio" aria-checked="true" data-k="site"><svg><use href="#globe"/></svg><span>Portfolio<small>static site</small></span></button>
+            <button type="button" role="radio" aria-checked="false" data-k="api"><svg><use href="#box"/></svg><span>Shop API<small>Python</small></span></button>
+            <button type="button" role="radio" aria-checked="false" data-k="chat"><svg><use href="#users"/></svg><span>Chat app<small>Node.js</small></span></button>
+          </div>
+          <div class="try-row">
+            <label class="switch"><input type="checkbox" id="tryBug"><span class="track"><i></i></span><span><b>Sneak in a bug</b> and watch it get caught</span></label>
+            <button class="btn primary lg magnet" id="tryGo" type="button"><span id="tryGoT">Deploy it</span> <svg class="arrow"><use href="#arrow"/></svg></button>
+          </div>
+          <div class="try-done" id="tryDone" hidden>
+            <p id="tryDoneT"></p>
+            <a class="btn primary magnet" href="/" data-lab="signin">Do it with my real code <svg class="arrow"><use href="#arrow"/></svg></a>
+          </div>
         </div>
+
         <div class="trust rv d4">
           <span><svg><use href="#check"/></svg>No Dockerfile required</span>
-          <span><svg><use href="#check"/></svg>Self-hosted on Kubernetes</span>
-          <span><svg><use href="#check"/></svg>Evidence for every release</span>
+          <span><svg><use href="#check"/></svg>Checked with 40 real requests</span>
+          <span><svg><use href="#check"/></svg>Automatic rollback</span>
         </div>
       </div>
-      <div class="rv d2 x2">
-        <div class="floating f2"><span class="ic"><svg><use href="#shield"/></svg></span><div><b>Release check passed</b><span>error rate 0.0% · p95 142ms</span></div></div>
+
+      <div class="hero-visual rv d2 x2">
+        <div class="floating f2"><span class="ic"><svg><use href="#shield"/></svg></span><div><b id="f2t">Release check passed</b><span id="f2s">error rate 0.0% · p95 142ms</span></div></div>
         <div class="console" id="console">
-          <div class="c-top"><i></i><i></i><i></i><span class="url mono">releaselab.local/projects/checkout-api</span></div>
-          <div class="c-head"><strong>checkout-api · Build #42</strong><span class="tag run" id="ctag"><span class="d"></span><span id="ctagt">Building</span></span></div>
+          <div class="c-top"><i></i><i></i><i></i><span class="url mono" id="cUrl">releaselab.local/projects/my-portfolio</span></div>
+          <div class="c-head"><strong id="cTitle">my-portfolio · Build #1</strong><span class="tag run" id="ctag"><span class="d"></span><span id="ctagt">Ready</span></span></div>
           <div class="stages" id="stages">
-            <div class="stage"><b>Source</b><small>main@4f2a</small><span class="bar"></span></div>
-            <div class="stage"><b>Build</b><small>python 3.13</small><span class="bar"></span></div>
-            <div class="stage"><b>Scan</b><small>0 critical</small><span class="bar"></span></div>
-            <div class="stage"><b>Deploy</b><small>rolling update</small><span class="bar"></span></div>
+            <div class="stage"><b>Source</b><small>main</small><span class="bar"></span></div>
+            <div class="stage"><b>Build</b><small>auto-detected</small><span class="bar"></span></div>
+            <div class="stage"><b>Scan</b><small>known holes</small><span class="bar"></span></div>
+            <div class="stage"><b>Deploy</b><small>side by side</small><span class="bar"></span></div>
             <div class="stage"><b>Verify</b><small>40 requests</small><span class="bar"></span></div>
           </div>
-          <div class="log mono" id="log"></div>
+          <div class="log mono" id="log"><div class="t">$ waiting for you to press Deploy…</div></div>
           <div class="c-metrics">
             <div class="c-metric"><small>REQUESTS</small><div id="m1">0</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#b6d9b5" stroke-width="1.6" points="0,18 10,15 20,16 30,11 40,12 50,8 60,10 70,6 80,7 90,4 100,5"/></svg></div>
-            <div class="c-metric"><small>ERROR RATE</small><div>0.0%</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#b6d9b5" stroke-width="1.6" points="0,19 20,19 40,18 60,19 80,19 100,19"/></svg></div>
-            <div class="c-metric"><small>P95 LATENCY</small><div>142ms</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#e5e1a6" stroke-width="1.6" points="0,12 10,10 20,13 30,9 40,11 50,10 60,12 70,9 80,11 90,10 100,11"/></svg></div>
+            <div class="c-metric" id="mErrBox"><small>ERROR RATE</small><div id="m2">0.0%</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#b6d9b5" stroke-width="1.6" points="0,19 20,19 40,18 60,19 80,19 100,19"/></svg></div>
+            <div class="c-metric"><small>P95 LATENCY</small><div id="m3">–</div><svg class="spark" viewBox="0 0 100 22"><polyline fill="none" stroke="#e5e1a6" stroke-width="1.6" points="0,12 10,10 20,13 30,9 40,11 50,10 60,12 70,9 80,11 90,10 100,11"/></svg></div>
           </div>
+        </div>
+        <div class="preview" id="preview" aria-live="polite">
+          <div class="pv-top"><i></i><i></i><i></i><span class="mono" id="pvUrl">my-portfolio.your-lab.example</span><span class="pv-ver" id="pvVer">v1</span></div>
+          <div class="pv-body" id="pvBody"></div>
         </div>
         <div class="floating f1"><span class="ic"><svg><use href="#undo"/></svg></span><div><b>Auto-rollback armed</b><span>restores the previous version</span></div></div>
       </div>
     </div>
+    <div class="scroll-cue" aria-hidden="true"><span></span></div>
     <div class="marquee" aria-label="Supported stacks">
       <div class="track" id="marq"></div>
     </div>
   </section>
+
+  <section class="block ba-block"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">Friday, 5:55 pm</span><h2>You press deploy. <em class="hl">Then what?</em></h2><p>Drag the handle to compare the same evening, without and with Release Lab. The curve shows how many of your visitors see errors.</p></div>
+    <div class="ba rv" id="ba">
+      <div class="ba-side ba-old">
+        <span class="ba-tag">Without Release Lab</span>
+        <svg class="ba-chart" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+          <path class="ba-area" d="M0 260 H220 L245 70 L270 95 L300 60 L340 85 L380 55 L430 90 L480 62 L530 88 L590 58 L650 92 L700 66 L760 80 L800 75 L820 260 H1000 V300 H0Z"/>
+          <path class="ba-line" d="M0 260 H220 L245 70 L270 95 L300 60 L340 85 L380 55 L430 90 L480 62 L530 88 L590 58 L650 92 L700 66 L760 80 L800 75 L820 260 H1000"/>
+        </svg>
+        <div class="pin" data-x="22" data-y="30"><b>5:55</b>You deploy by hand</div>
+        <div class="pin" data-x="34" data-y="8"><b>6:20</b>Customers email: "your site is down"</div>
+        <div class="pin" data-x="55" data-y="30"><b>7:40</b>Still hunting for the bug</div>
+        <div class="pin" data-x="80" data-y="8"><b>9:10</b>Fixed. Dinner's cold.</div>
+        <div class="ba-sum bad">3 h 15 min of errors · customers noticed</div>
+      </div>
+      <div class="ba-side ba-new" id="baNew">
+        <span class="ba-tag good">With Release Lab</span>
+        <svg class="ba-chart" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+          <path class="ba-area" d="M0 260 H222 L232 205 L242 260 H1000 V300 H0Z"/>
+          <path class="ba-line" d="M0 260 H222 L232 205 L242 260 H1000"/>
+        </svg>
+        <div class="pin" data-x="22" data-y="30"><b>5:55</b>You push your code</div>
+        <div class="pin" data-x="40" data-y="8"><b>5:56</b>Check fails. Old version back in seconds.</div>
+        <div class="pin" data-x="60" data-y="30"><b>6:00</b>You read why, in plain words</div>
+        <div class="pin" data-x="80" data-y="8"><b>6:05</b>Fix it tomorrow. Go home.</div>
+        <div class="ba-sum good">Under a minute · nobody noticed</div>
+      </div>
+      <div class="ba-axis"><span>5 pm</span><span>6 pm</span><span>7 pm</span><span>8 pm</span><span>9 pm</span><span>10 pm</span></div>
+      <div class="ba-handle" id="baHandle" role="slider" tabindex="0" aria-label="Compare without and with Release Lab" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span><svg><use href="#arrow"/></svg><svg><use href="#arrow"/></svg></span></div>
+    </div>
+  </div></section>
 
   <section class="block">
     <div class="wrap">
@@ -122,12 +176,33 @@
     </div>
   </section>
 
+  <section class="block eli5"><div class="wrap split">
+    <div class="rv"><span class="eyebrow">New to deploying?</span><h3>Here's the <em class="hl">30-second version.</em></h3><p>You write an app. Release Lab packages it, checks it for known security holes, puts it online at its own address, and tests it with real requests. If the new version misbehaves, your previous version comes straight back. You watch it all happen in plain words.</p>
+      <div class="ctas"><a class="btn primary" href="#/how">See the animated guide <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn ghost" href="#/playground">Try the simulator</a></div></div>
+    <div class="mini-flow panel rv d2" aria-hidden="true">
+      <div class="mf"><span><svg><use href="#git"/></svg></span><b>Your code</b></div><i class="mf-line"></i>
+      <div class="mf"><span><svg><use href="#box"/></svg></span><b>Packaged</b></div><i class="mf-line"></i>
+      <div class="mf"><span><svg><use href="#shield"/></svg></span><b>Checked</b></div><i class="mf-line"></i>
+      <div class="mf"><span><svg><use href="#globe"/></svg></span><b>Online</b></div><i class="mf-line"></i>
+      <div class="mf ok"><span><svg><use href="#check"/></svg></span><b>Proven</b></div>
+    </div>
+  </div></section>
+
+  <section class="block x7"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">Play with it</span><h2>Learn by <em class="hl">trying it.</em></h2><p>Three hands-on tools. No account needed.</p></div>
+    <div class="channels">
+      <a class="card tilt rv d1 channel" href="#/playground"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>Deploy simulator</h3><p>Plant a bug in a pretend app and watch the release check catch it and roll it back.</p><span class="go">Open <svg class="arrow"><use href="#arrow"/></svg></span></a>
+      <a class="card tilt rv d2 channel" href="#/playground/quiz"><div class="ico"><svg><use href="#check"/></svg></div><h3>Is my project ready?</h3><p>Five questions, a readiness score, and what to fix first.</p><span class="go">Take the quiz <svg class="arrow"><use href="#arrow"/></svg></span></a>
+      <a class="card tilt rv d3 channel" href="#/playground/calc"><div class="ico"><svg><use href="#spark"/></svg></div><h3>Time-saved calculator</h3><p>See roughly how many hours a month you'd get back.</p><span class="go">Calculate <svg class="arrow"><use href="#arrow"/></svg></span></a>
+    </div>
+  </div></section>
+
   <section class="block dark" id="how">
     <div class="ring-deco x3"></div>
     <div class="wrap">
       <div class="sec-head rv"><span class="eyebrow">How it works</span><h2>From <em class="hl">git push</em> to proven in four steps.</h2><p>Each step leaves a record you can inspect later: what was built, what was scanned, what traffic saw and why it was accepted.</p></div>
       <div class="steps" id="steps">
-        <div class="step rv d1"><div class="num">01</div><h3>Connect</h3><p>Sign in with GitHub and pick a repository. Roles decide who can deploy.</p></div>
+        <div class="step rv d1"><div class="num">01</div><h3>Connect</h3><p>Create an account (or continue with Google or GitHub) and point at a repository. Roles decide who can deploy.</p></div>
         <div class="step rv d2"><div class="num">02</div><h3>Build &amp; scan</h3><p>Stack detected, image built and scanned. Critical vulnerabilities stop the line.</p></div>
         <div class="step rv d3"><div class="num">03</div><h3>Roll out</h3><p>A rolling update starts the new version. The old one keeps serving until the new pods pass their health checks.</p></div>
         <div class="step rv d4"><div class="num">04</div><h3>Verify or revert</h3><p>The release check passes and it stays live. It fails and the previous version comes back.</p></div>
@@ -265,13 +340,13 @@
 <div class="page" data-page="docs">
   <section class="phero x19"><div class="wrap"><span class="eyebrow">Documentation</span><h1 class="x20">Start shipping in minutes.</h1></div></section>
   <div class="wrap docs">
-    <aside><b>GET STARTED</b><a class="on" href="#/docs">Quickstart</a><a href="#/docs">Connect GitHub</a><a href="#/docs">Your first project</a><b>BUILDS</b><a href="#/docs">Stack detection</a><a href="#/docs">Vulnerability gate</a><b>RELEASES</b><a href="#/docs">Release checks</a><a href="#/docs">Rollback &amp; recovery</a><a href="#/docs">Monitoring</a><b>ADMIN</b><a href="#/docs">Roles &amp; access</a><a href="#/docs">Audit trail</a></aside>
+    <aside><b>GET STARTED</b><a class="on" href="#/docs">Quickstart</a><a href="#/docs">Create an account</a><a href="#/docs">Your first project</a><b>BUILDS</b><a href="#/docs">Stack detection</a><a href="#/docs">Vulnerability gate</a><b>RELEASES</b><a href="#/docs">Release checks</a><a href="#/docs">Rollback &amp; recovery</a><a href="#/docs">Monitoring</a><b>ADMIN</b><a href="#/docs">Roles &amp; access</a><a href="#/docs">Audit trail</a></aside>
     <div>
       <div class="search"><svg width="16" height="16"><use href="#search"/></svg>Search the docs<kbd>Ctrl K</kbd></div>
       <h2 class="x21">Quickstart</h2>
-      <p class="x22">Deploy a repository and watch its first release check. You'll need a GitHub account an administrator has allowed.</p>
+      <p class="x22">Deploy a repository and watch its first release check. You'll need an account: sign up with a password, or continue with Google or GitHub.</p>
       <div class="cards x23">
-        <a class="card tilt" href="#/docs"><div class="ico"><svg><use href="#key"/></svg></div><h3>1. Sign in</h3><p>Use GitHub on the portal's sign-in page.</p></a>
+        <a class="card tilt" href="#/docs"><div class="ico"><svg><use href="#key"/></svg></div><h3>1. Create an account</h3><p>Sign up on the portal, or continue with Google or GitHub.</p></a>
         <a class="card tilt" href="#/docs"><div class="ico"><svg><use href="#git"/></svg></div><h3>2. Create a project</h3><p>Paste a repo URL and choose a branch.</p></a>
         <a class="card tilt" href="#/docs"><div class="ico"><svg><use href="#pulse"/></svg></div><h3>3. Watch it verify</h3><p>Follow build, rollout and release check live.</p></a>
       </div>
@@ -288,6 +363,9 @@
   <section class="phero x14"><div class="bg-grid"></div><div class="wrap"><span class="eyebrow rv">Changelog</span><h1 class="rv d1 x15">What's new in <em class="hl">Release Lab.</em></h1></div></section>
   <div class="wrap"><div class="timeline">
     <div class="entry rv"><time>DECEMBER 2026</time><h3>Builds without a Dockerfile</h3><p>Python, Node.js and static sites build without a Dockerfile. The generated one is shown in the build log, and package managers are left out of the final image.</p></div>
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>Accounts for everyone</h3><p>Sign up with a username and password, or continue with Google or GitHub. Connect more sign-in methods from your Account page.</p></div>
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>A console you can read at a glance</h3><p>New Overview, Releases, Builds, Recovery history, Monitoring and Audit trail pages show every project you can see, with live health checks.</p></div>
+    <div class="entry rv"><time>DECEMBER 2026</time><h3>Deploys itself</h3><p>Turn on auto-deploy and new commits on your branch are built, scanned, deployed and checked on their own. Private repositories work with a read-only token.</p></div>
     <div class="entry rv"><time>DECEMBER 2026</time><h3>Clearer failure explanations</h3><p>Failed health checks now show the app's own log lines, and common mistakes are named: a start command that exits, a missing web server, a host name the app rejects.</p></div>
     <div class="entry rv"><time>DECEMBER 2026</time><h3>Stricter release check</h3><p>A version that refuses nearly every request now fails its release check, even when nothing returns a server error.</p></div>
     <div class="entry rv"><time>DECEMBER 2026</time><h3>GitHub sign-in &amp; per-project roles</h3><p>Sign in with GitHub. Owners, developers and viewers get exactly the access they need on each project.</p></div>
@@ -298,17 +376,291 @@
   </div></div>
 </div>
 
-<!-- ======================= COMPANY ======================= -->
-<div class="page" data-page="company">
-  <section class="phero"><div class="bg-grid"></div><div class="blob a x24"></div><div class="wrap"><span class="eyebrow rv">Company</span><h1 class="rv d1">We think every deploy deserves <em class="hl">a reason to trust it.</em></h1><p class="rv d2">Release Lab started from a simple frustration: pipelines say "success" long before anyone knows whether the release actually works. We're building the platform that waits for the evidence.</p></div></section>
-  <div class="wrap">
+<!-- ======================= SERVICES ======================= -->
+<div class="page" data-page="services">
+  <section class="phero"><div class="bg-grid"></div><div class="blob a"></div><div class="wrap">
+    <span class="eyebrow rv">Services</span>
+    <h1 class="rv d1">Everything your app needs <em class="hl">to go live and stay live.</em></h1>
+    <p class="rv d2">You bring the code. Release Lab does the rest: it packages it, checks it for known security holes, puts it online, tests it with real requests and puts the previous version back if anything looks wrong.</p>
+    <div class="ctas rv d3"><a class="btn primary lg" href="/" data-lab="signin">Create a free account <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn ghost lg" href="#/playground">Try the simulator</a></div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">What we do for you</span><h2>Ten jobs you <em class="hl">never have to do by hand.</em></h2><p>Each card says what it is in plain words, and what it means for you.</p></div>
+    <div class="svc-grid" id="svcGrid"></div>
+  </div></section>
+
+  <section class="block dark"><div class="ring-deco x3"></div><div class="wrap">
+    <div class="sec-head rv"><span class="eyebrow">Who it's for</span><h2>Pick the one that <em class="hl">sounds like you.</em></h2></div>
+    <div class="who rv">
+      <div class="who-tabs" role="tablist" aria-label="Who Release Lab is for" id="whoTabs"></div>
+      <div class="who-panel" id="whoPanel" role="tabpanel" aria-live="polite"></div>
+    </div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">The difference</span><h2>Doing it yourself <em class="hl">vs. Release Lab.</em></h2></div>
+    <div class="compare rv" id="compare">
+      <div class="cmp-head"><span></span><span>On your own</span><span class="us">With Release Lab</span></div>
+    </div>
+  </div></section>
+
+  <section class="block x7"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">What you can bring</span><h2>Projects we build <em class="hl">without any setup.</em></h2><p>If your project is one of these, you don't write any build files. Anything else works too when it has a Dockerfile.</p></div>
+    <div class="stack-row rv" id="stackRow"></div>
+  </div></section>
+
+  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>See it with<br><em>your own project.</em></h2><p>Create an account, connect a repository and watch it go live.</p></div><div class="ctas"><a class="btn light lg" href="/#/projects" data-lab="console">Start deploying <svg class="arrow"><use href="#arrow"/></svg></a></div></div></div>
+</div>
+
+<!-- ======================= HOW IT WORKS ======================= -->
+<div class="page" data-page="how">
+  <section class="phero"><div class="bg-grid"></div><div class="blob a"></div><div class="wrap">
+    <span class="eyebrow rv">How it works</span>
+    <h1 class="rv d1">Deployment, explained <em class="hl">like you're new to it.</em></h1>
+    <p class="rv d2">No technical background needed. Watch the diagrams: they show what happens to your code from the moment you hand it over to the moment people use it.</p>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <div class="sec-head rv"><span class="eyebrow">1 · The journey of your code</span><h2>Think of it as <em class="hl">a restaurant kitchen.</em></h2><p>Your code is a recipe. Release Lab cooks it, has it inspected, serves it, tastes it, and if the taste is off, puts the previous dish back on the table.</p></div>
+    <div class="journey panel rv" data-play>
+      <svg class="journey-svg" viewBox="0 0 1000 300" role="img" aria-labelledby="jt jd">
+        <title id="jt">The journey of your code</title>
+        <desc id="jd">Six stations: your code, build, safety scan, go live, release check, and live. A failed check sends you back to the previous version.</desc>
+        <path id="jpath" class="j-track" d="M80 130 H920"/>
+        <path class="j-flow" d="M80 130 H920"/>
+        <path class="j-back" d="M760 175 C 760 265, 590 265, 590 175"/>
+        <g class="j-st s1"><circle cx="80" cy="130" r="40"/><use href="#git" x="62" y="112" width="36" height="36"/><text x="80" y="200">Your code</text><text class="sub" x="80" y="220">the recipe</text></g>
+        <g class="j-st s2"><circle cx="250" cy="130" r="40"/><use href="#box" x="232" y="112" width="36" height="36"/><text x="250" y="200">Build</text><text class="sub" x="250" y="220">cook the dish</text></g>
+        <g class="j-st s3"><circle cx="420" cy="130" r="40"/><use href="#shield" x="402" y="112" width="36" height="36"/><text x="420" y="200">Safety scan</text><text class="sub" x="420" y="220">health inspection</text></g>
+        <g class="j-st s4"><circle cx="590" cy="130" r="40"/><use href="#globe" x="572" y="112" width="36" height="36"/><text x="590" y="200">Go live</text><text class="sub" x="590" y="220">serve it</text></g>
+        <g class="j-st s5"><circle cx="760" cy="130" r="40"/><use href="#pulse" x="742" y="112" width="36" height="36"/><text x="760" y="200">Release check</text><text class="sub" x="760" y="220">taste test</text></g>
+        <g class="j-st s6"><circle cx="920" cy="130" r="40"/><use href="#check" x="902" y="112" width="36" height="36"/><text x="920" y="200">Live</text><text class="sub" x="920" y="220">guests enjoy it</text></g>
+        <g class="j-undo"><use href="#undo" x="661" y="243" width="22" height="22"/><text x="672" y="290">bad taste? previous dish goes back</text></g>
+        <g class="j-pkg"><rect x="-14" y="-14" width="28" height="28" rx="7"/><use href="#box" x="-9" y="-9" width="18" height="18"/><animateMotion dur="9s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;.06;.94;1" calcMode="linear"><mpath href="#jpath"/></animateMotion></g>
+      </svg>
+      <ol class="journey-steps" id="journeySteps">
+        <li data-s="1"><b>Your code</b>You point Release Lab at your project on GitHub (or any Git host). That's the recipe.</li>
+        <li data-s="2"><b>Build</b>It works out what your project is (Python, Node.js, a static site) and packages it into a ready-to-run box called an image.</li>
+        <li data-s="3"><b>Safety scan</b>The box is checked against public lists of known security holes. Serious ones stop it here, before anyone sees it.</li>
+        <li data-s="4"><b>Go live</b>The new version starts next to the old one. The old one keeps serving until the new one says it's ready.</li>
+        <li data-s="5"><b>Release check</b>40 real requests go to the public address. Too many errors or too slow? The release fails.</li>
+        <li data-s="6"><b>Live</b>It passed, so it stays. If it had failed, the previous version would already be back.</li>
+      </ol>
+    </div>
+  </div></section>
+
+  <section class="block dark"><div class="ring-deco x3"></div><div class="wrap">
+    <div class="sec-head rv"><span class="eyebrow">2 · When something goes wrong</span><h2>A bad release, <em class="hl">undone in seconds.</em></h2><p>Press play, or step through it yourself.</p></div>
+    <div class="story rv" id="story" data-scene="1">
+      <svg class="story-svg" viewBox="0 0 900 320" role="img" aria-label="Users are served by version 1, version 2 is tried, fails its checks, and version 1 is restored">
+        <g class="users"><g class="u"><circle cx="90" cy="90" r="18"/><path d="M60 140c4-20 16-30 30-30s26 10 30 30"/></g><g class="u"><circle cx="90" cy="200" r="18"/><path d="M60 250c4-20 16-30 30-30s26 10 30 30"/></g></g>
+        <g class="router"><circle cx="330" cy="160" r="46"/><use href="#globe" x="306" y="136" width="48" height="48"/><text x="330" y="232">your address</text></g>
+        <path class="wire w-in" d="M130 160 H284"/>
+        <path class="wire w-v1" d="M376 160 C 470 160, 480 90, 590 90"/>
+        <path class="wire w-v2" d="M376 160 C 470 160, 480 230, 590 230"/>
+        <g class="ver v1"><rect x="590" y="55" width="220" height="70" rx="14"/><text x="700" y="86">Version 1</text><text class="sub" x="700" y="108">working fine</text></g>
+        <g class="ver v2"><rect x="590" y="195" width="220" height="70" rx="14"/><text x="700" y="226">Version 2</text><text class="sub v2-state" x="700" y="248">starting…</text></g>
+        <g class="dots in"><circle r="5"><animateMotion dur="1.6s" repeatCount="indefinite" path="M130 160 H284"/></circle><circle r="5"><animateMotion dur="1.6s" begin="-.8s" repeatCount="indefinite" path="M130 160 H284"/></circle></g>
+        <g class="dots to-v1"><circle r="5"><animateMotion dur="1.6s" repeatCount="indefinite" path="M376 160 C 470 160, 480 90, 590 90"/></circle><circle r="5"><animateMotion dur="1.6s" begin="-.8s" repeatCount="indefinite" path="M376 160 C 470 160, 480 90, 590 90"/></circle></g>
+        <g class="dots to-v2"><circle r="5"><animateMotion dur="1.6s" repeatCount="indefinite" path="M376 160 C 470 160, 480 230, 590 230"/></circle><circle r="5"><animateMotion dur="1.6s" begin="-.8s" repeatCount="indefinite" path="M376 160 C 470 160, 480 230, 590 230"/></circle></g>
+        <g class="alarm"><circle cx="830" cy="230" r="16"/><text x="830" y="236">!</text></g>
+      </svg>
+      <div class="story-side">
+        <ol class="story-steps" id="storySteps">
+          <li data-n="1"><b>All good.</b> Your visitors reach your address, and version 1 answers them.</li>
+          <li data-n="2"><b>New version arrives.</b> Version 2 starts beside version 1. Nobody is switched over until it's ready.</li>
+          <li data-n="3"><b>The check fails.</b> 40 test requests go through. Version 2 returns errors on too many of them.</li>
+          <li data-n="4"><b>Put back automatically.</b> Version 1 is restored and confirmed on the public address. Version 2 is stopped, and the page explains why.</li>
+        </ol>
+        <div class="story-ctl"><button class="btn light" id="storyPlay" type="button">Play</button><button class="btn outline-light" id="storyNext" type="button">Next step</button></div>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <div class="sec-head rv"><span class="eyebrow">3 · Where does my app live?</span><h2>Hover or tap each part <em class="hl">to see what it does.</em></h2></div>
+    <div class="map rv" id="map">
+      <svg class="map-svg" viewBox="0 0 900 300" role="img" aria-label="Visitors reach your address, which routes them to copies of your app running on the platform">
+        <rect class="cluster" x="560" y="30" width="320" height="250" rx="22"/><text class="cluster-t" x="720" y="62">Release Lab platform</text>
+        <path class="wire" id="m1" d="M150 150 H330"/><path class="wire" id="m2" d="M430 150 C 500 150, 520 95, 600 95"/><path class="wire" id="m3" d="M430 150 C 500 150, 520 205, 600 205"/>
+        <g class="dots"><circle r="5"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#m1"/></animateMotion></circle><circle r="5"><animateMotion dur="2s" begin="-1s" repeatCount="indefinite"><mpath href="#m1"/></animateMotion></circle>
+          <circle r="5"><animateMotion dur="2s" begin="-.5s" repeatCount="indefinite"><mpath href="#m2"/></animateMotion></circle><circle r="5"><animateMotion dur="2s" begin="-1.5s" repeatCount="indefinite"><mpath href="#m3"/></animateMotion></circle></g>
+        <g class="part" tabindex="0" data-tip="visitors"><rect x="20" y="95" width="130" height="110" rx="16"/><use href="#users" x="61" y="112" width="48" height="48"/><text x="85" y="185">Visitors</text></g>
+        <g class="part" tabindex="0" data-tip="address"><rect x="330" y="100" width="100" height="100" rx="50"/><use href="#globe" x="356" y="126" width="48" height="48"/><text x="380" y="235">Your address</text></g>
+        <g class="part" tabindex="0" data-tip="copy"><rect x="600" y="70" width="240" height="50" rx="12"/><use href="#box" x="614" y="80" width="30" height="30"/><text x="740" y="101">Copy 1 of your app</text></g>
+        <g class="part" tabindex="0" data-tip="copy"><rect x="600" y="180" width="240" height="50" rx="12"/><use href="#box" x="614" y="190" width="30" height="30"/><text x="740" y="211">Copy 2 of your app</text></g>
+        <g class="part" tabindex="0" data-tip="platform"><rect x="600" y="245" width="240" height="26" rx="8"/><text x="720" y="263">limits · secrets · health checks</text></g>
+      </svg>
+      <div class="map-tip panel" id="mapTip" aria-live="polite"><b>Hover over the diagram</b><p>Each part explains itself.</p></div>
+    </div>
+  </div></section>
+
+  <section class="block x7"><div class="wrap split">
+    <div class="rv"><span class="eyebrow">4 · Passwords and keys</span><h3>Your secrets stay <em class="hl">locked away.</em></h3><p>Database passwords and API keys never go into your code. You give them to Release Lab once. They are stored encrypted, nobody can read them back from the console, and they are handed to your app only while it runs.</p>
+      <ul class="ticks"><li><svg><use href="#check"/></svg>Encrypted at rest</li><li><svg><use href="#check"/></svg>Hidden from logs</li><li><svg><use href="#check"/></svg>Every change recorded: who and when, never the value</li></ul></div>
+    <div class="vault panel rv d2" data-play aria-hidden="true">
+      <div class="v-key"><svg><use href="#key"/></svg><span>DB_PASSWORD</span></div>
+      <div class="v-box"><svg><use href="#lock"/></svg><span>encrypted vault</span></div>
+      <div class="v-app"><svg><use href="#box"/></svg><span>your app, running</span></div>
+      <div class="v-trail"></div>
+    </div>
+  </div></section>
+
+  <section class="block" id="glossary"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">Tech words, explained</span><h2>Tap a card <em class="hl">to flip it.</em></h2><p>The words you'll see in the console, in one sentence each.</p></div>
+    <div class="flip-grid" id="flipGrid"></div>
+  </div></section>
+
+  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>Now try it<br><em>without any risk.</em></h2><p>The simulator lets you break a release on purpose and watch Release Lab save it.</p></div><div class="ctas"><a class="btn light lg" href="#/playground">Open the playground <svg class="arrow"><use href="#arrow"/></svg></a></div></div></div>
+</div>
+
+<!-- ======================= PLAYGROUND ======================= -->
+<div class="page" data-page="playground">
+  <section class="phero"><div class="bg-grid"></div><div class="blob a"></div><div class="wrap">
+    <span class="eyebrow rv">Playground</span>
+    <h1 class="rv d1">Break a release <em class="hl">on purpose.</em></h1>
+    <p class="rv d2">A safe simulator of what Release Lab does with your project. Pick a project, hide a problem in it if you like, and press Deploy. Nothing real is deployed.</p>
+  </div></section>
+
+  <section class="block sim-block"><div class="wrap">
+    <div class="sim panel rv" id="sim">
+      <div class="sim-controls">
+        <h3>1 · Your project</h3>
+        <div class="seg" id="simStack" role="radiogroup" aria-label="Project type">
+          <button type="button" role="radio" aria-checked="true" data-v="python">Python API</button>
+          <button type="button" role="radio" aria-checked="false" data-v="node">Node.js site</button>
+          <button type="button" role="radio" aria-checked="false" data-v="static">Static page</button>
+        </div>
+        <h3>2 · Hide a problem? <small>optional</small></h3>
+        <label class="switch"><input type="checkbox" id="simBug"><span class="track"><i></i></span><span><b>A bug</b> that makes some pages crash</span></label>
+        <label class="switch"><input type="checkbox" id="simVuln"><span class="track"><i></i></span><span><b>An old library</b> with a known security hole</span></label>
+        <label class="switch"><input type="checkbox" id="simSlow"><span class="track"><i></i></span><span><b>Slow code</b> that takes 3 seconds to answer</span></label>
+        <button class="btn primary lg sim-go" id="simGo" type="button">Deploy <svg class="arrow"><use href="#arrow"/></svg></button>
+        <div class="sim-score" id="simScore"><span><b id="scLive">0</b> went live</span><span><b id="scBlocked">0</b> blocked by the scan</span><span><b id="scSaved">0</b> saved by rollback</span></div>
+      </div>
+      <div class="sim-stage">
+        <div class="sim-pipe" id="simPipe">
+          <div class="sp" data-k="fetch"><svg><use href="#git"/></svg><span>Fetch</span></div>
+          <div class="sp" data-k="build"><svg><use href="#box"/></svg><span>Build</span></div>
+          <div class="sp" data-k="scan"><svg><use href="#shield"/></svg><span>Scan</span></div>
+          <div class="sp" data-k="deploy"><svg><use href="#globe"/></svg><span>Deploy</span></div>
+          <div class="sp" data-k="check"><svg><use href="#pulse"/></svg><span>Check</span></div>
+        </div>
+        <div class="sim-meter" id="simMeter" aria-hidden="true"></div>
+        <div class="sim-log mono" id="simLog" aria-live="polite"><div class="muted">Choose a project and press Deploy.</div></div>
+        <div class="sim-result" id="simResult" hidden></div>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="block dark" id="quizSec"><div class="ring-deco x3"></div><div class="wrap split">
+    <div class="rv"><span class="eyebrow">Is my project ready?</span><h3 class="on-dark">Five quick questions.</h3><p class="on-dark-p">Answer honestly. You'll get a readiness score and exactly what to fix first.</p>
+      <div class="quiz" id="quiz"></div></div>
+    <div class="rv d2 quiz-out panel" id="quizOut">
+      <svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="r-bg" cx="60" cy="60" r="52"/><circle class="r-fg" id="ringFg" cx="60" cy="60" r="52"/></svg>
+      <div class="ring-n"><b id="quizScore">0</b><small>/ 5 ready</small></div>
+      <p id="quizVerdict">Answer the questions to see your score.</p>
+      <ul class="tips" id="quizTips"></ul>
+      <a class="btn primary" href="/" data-lab="signin" id="quizCta" hidden>Create an account <svg class="arrow"><use href="#arrow"/></svg></a>
+    </div>
+  </div></section>
+
+  <section class="block" id="calcSec"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">Time-saved calculator</span><h2>What would you <em class="hl">get back each month?</em></h2><p>Move the sliders to match how you release today. It's a rough estimate from your own numbers, not a promise.</p></div>
+    <div class="calc panel rv" id="calc">
+      <div class="calc-in">
+        <label>Releases per week <output id="o1">5</output><input type="range" id="c1" min="1" max="40" value="5"></label>
+        <label>Minutes of hands-on work per release today <output id="o2">30</output><input type="range" id="c2" min="5" max="120" step="5" value="30"></label>
+        <label>Releases that break something (%) <output id="o3">10</output><input type="range" id="c3" min="0" max="40" value="10"></label>
+        <label>Minutes to notice and undo a broken release <output id="o4">60</output><input type="range" id="c4" min="10" max="240" step="10" value="60"></label>
+      </div>
+      <div class="calc-out">
+        <span class="eyebrow">Estimated time back</span>
+        <div class="big"><b id="cHours">0</b><small>hours / month</small></div>
+        <div class="bars"><div><span>Today</span><i id="barToday"></i><em id="tToday"></em></div><div><span>With Release Lab</span><i id="barUs" class="us"></i><em id="tUs"></em></div></div>
+        <p class="fine">Assumes about 2 minutes of your attention per release and 5 minutes to read the explanation when one is rolled back.</p>
+      </div>
+    </div>
+  </div></section>
+
+  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>Ready for<br><em>the real thing?</em></h2><p>Create an account and deploy your own project in a few minutes.</p></div><div class="ctas"><a class="btn light lg" href="/#/projects" data-lab="console">Deploy my project <svg class="arrow"><use href="#arrow"/></svg></a></div></div></div>
+</div>
+
+<!-- ======================= ABOUT ======================= -->
+<div class="page" data-page="about">
+  <section class="phero"><div class="bg-grid"></div><div class="blob a x24"></div><div class="wrap"><span class="eyebrow rv">About us</span><h1 class="rv d1">We think every deploy deserves <em class="hl">a reason to trust it.</em></h1><p class="rv d2">Release Lab started from a simple frustration: pipelines say "success" long before anyone knows whether the release actually works. We're building the platform that waits for the evidence, and explains it in words everyone on the team understands.</p></div></section>
+
+  <section class="block"><div class="wrap split">
+    <div class="rv"><span class="eyebrow">Our mission</span><h3>Make shipping software <em class="hl">boring, in the best way.</em></h3><p>Putting an app online shouldn't need a dedicated expert, a weekend, or luck. We want anyone with working code (a student, a solo founder, a small agency) to get it live safely, see exactly what happened, and get their old version back automatically when something goes wrong.</p></div>
+    <div class="mission panel rv d2" aria-hidden="true">
+      <div class="m-row"><span class="m-ic"><svg><use href="#users"/></svg></span><div><b>For people, not just experts</b><span>Plain-language explanations on every page</span></div></div>
+      <div class="m-row"><span class="m-ic"><svg><use href="#shield"/></svg></span><div><b>Safe by default</b><span>Scans, checks and rollback are always on</span></div></div>
+      <div class="m-row"><span class="m-ic"><svg><use href="#list"/></svg></span><div><b>Nothing hidden</b><span>Every change and decision is recorded</span></div></div>
+    </div>
+  </div></section>
+
+  <section class="block x7"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">What we believe</span><h2>Four values <em class="hl">behind every feature.</em></h2></div>
     <div class="values">
       <article class="card tilt rv d1"><div class="ico"><svg><use href="#shield"/></svg></div><h3>Evidence over assumptions</h3><p>A green checkmark should mean something. Every verdict we show is backed by recorded data.</p></article>
-      <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>Nothing changes unseen</h3><p>Every release records its commit, image digest, manifest and check results, so you can see what changed and why.</p></article>
+      <article class="card tilt rv d2"><div class="ico"><svg><use href="#git"/></svg></div><h3>Nothing changes unseen</h3><p>Every release records its commit, image digest, settings and check results, so you can see what changed and why.</p></article>
       <article class="card tilt rv d3"><div class="ico"><svg><use href="#users"/></svg></div><h3>Clear for everyone</h3><p>Plain-language explanations, so a failed release makes sense to the whole team.</p></article>
       <article class="card tilt rv d4"><div class="ico"><svg><use href="#globe"/></svg></div><h3>Yours to run</h3><p>Self-hosted and built on open tools. Your code and data stay on your infrastructure.</p></article>
     </div>
-  </div>
+  </div></section>
+
+  <section class="block dark"><div class="ring-deco x3"></div><div class="wrap">
+    <div class="sec-head rv"><span class="eyebrow">Our story so far</span><h2>Built one <em class="hl">promise</em> at a time.</h2><p>Each step closed a gap between "I have code" and "it's running, and I can prove it works".</p></div>
+    <ol class="story-line" id="storyLine">
+      <li class="rv"><span class="dot"></span><b>Evidence first</b><p>A release pipeline that records why each version was accepted or rejected, not just that it ran.</p></li>
+      <li class="rv"><span class="dot"></span><b>Projects and roles</b><p>Anyone can register an app, with owners, developers and viewers on each project.</p></li>
+      <li class="rv"><span class="dot"></span><b>No Dockerfile needed</b><p>Python, Node.js and static sites are detected and packaged automatically.</p></li>
+      <li class="rv"><span class="dot"></span><b>Checks and automatic rollback</b><p>Every release is tested through its public address, and the previous version comes back when it fails.</p></li>
+      <li class="rv"><span class="dot"></span><b>Secrets and private code</b><p>Encrypted secrets, and private repositories with a read-only token.</p></li>
+      <li class="rv"><span class="dot"></span><b>Deploys itself</b><p>Turn on auto-deploy and a new commit on your branch is built, checked and released on its own.</p></li>
+      <li class="rv"><span class="dot"></span><b>Accounts for everyone</b><p>Sign up with a username and password, or continue with Google or GitHub.</p></li>
+      <li class="rv next"><span class="dot"></span><b>Next on our list</b><p>More languages, managed databases for your apps, and teams. These are plans, not features yet.</p></li>
+    </ol>
+  </div></section>
+
+  <div class="wrap"><div class="cta-band rv"><div class="ring-deco"></div><div><h2>Come build<br><em>with us.</em></h2><p>Try it with your own project, then tell us what would make it better.</p></div><div class="ctas"><a class="btn light lg" href="/#/projects" data-lab="console">Start deploying <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn outline-light lg" href="#/contact">Contact us</a></div></div></div>
+</div>
+
+<!-- ======================= CONTACT ======================= -->
+<div class="page" data-page="contact">
+  <section class="phero"><div class="bg-grid"></div><div class="wrap split x25">
+    <div><span class="eyebrow rv">Contact</span><h1 class="rv d1">Let's get your first project <em class="hl">live.</em></h1><p class="rv d2">The fastest way in is to create an account and deploy. You don't need to talk to anyone first. If you have a question, want a walkthrough, or run a team, write to us.</p>
+      <ul class="ticks rv d3"><li><svg><use href="#check"/></svg>Sign up with email and password, Google or GitHub</li><li><svg><use href="#check"/></svg>Python, Node.js and static sites build without a Dockerfile</li><li><svg><use href="#check"/></svg>Every release checked before it stays live</li></ul></div>
+    <form class="panel form rv d2" id="accessForm">
+      <div class="two"><div><label for="n">Name</label><input id="n" required placeholder="Your name" autocomplete="name"></div><div><label for="e">Email</label><input id="e" type="email" required placeholder="you@company.com" autocomplete="email"></div></div>
+      <div><label for="t">I'd like to…</label><select id="t"><option>Ask a question</option><option>Get a walkthrough</option><option>Talk about a team plan</option><option>Report a problem</option><option>Suggest a feature</option></select></div>
+      <div><label for="s">Team size</label><select id="s"><option>Just me</option><option>2–10</option><option>11–50</option><option>50+</option></select></div>
+      <div><label for="m">Message</label><textarea id="m" rows="4" placeholder="e.g. we have a Python API and a Node frontend"></textarea></div>
+      <button class="btn primary lg x18">Send message <svg class="arrow"><use href="#arrow"/></svg></button>
+      <p class="form-note" id="formNote" role="status" hidden></p>
+    </form>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <div class="channels">
+      <a class="card tilt rv d1 channel" href="/" data-lab="signin"><div class="ico"><svg><use href="#key"/></svg></div><h3>Create an account</h3><p>Free, in about a minute. Then connect a repository.</p><span class="go">Open the console <svg class="arrow"><use href="#arrow"/></svg></span></a>
+      <a class="card tilt rv d2 channel" href="#/how"><div class="ico"><svg><use href="#spark"/></svg></div><h3>Learn how it works</h3><p>Animated explanations in everyday words of every step.</p><span class="go">How it works <svg class="arrow"><use href="#arrow"/></svg></span></a>
+      <a class="card tilt rv d3 channel" href="#/docs"><div class="ico"><svg><use href="#list"/></svg></div><h3>Read the docs</h3><p>Quickstart, project settings and the API.</p><span class="go">Docs <svg class="arrow"><use href="#arrow"/></svg></span></a>
+    </div>
+  </div></section>
+
+  <section class="block x7" id="faq"><div class="wrap">
+    <div class="sec-head center rv"><span class="eyebrow">FAQ</span><h2>Questions, <em class="hl">answered.</em></h2></div>
+    <div class="faq rv">
+      <details class="q" open><summary>Do I need to know Docker or Kubernetes?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>No. For Python, Node.js and static sites, Release Lab works out how to package and run your app. You fill in a few plain settings, like the port your app listens on.</p></details>
+      <details class="q"><summary>What if my new version is broken?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>It's tested with 40 real requests before it counts as live. If it fails, the previous version is put back automatically and the page explains what went wrong in plain words.</p></details>
+      <details class="q"><summary>Can I use a private repository?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>Yes. Add a read-only access token to the project. It's used only to fetch your code, and never ends up inside the running app.</p></details>
+      <details class="q"><summary>Where do my passwords and API keys go?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>Into the project's Secrets panel. They're stored encrypted, can't be read back from the console, are hidden from logs, and are given to your app only while it runs.</p></details>
+      <details class="q"><summary>Can my teammates help?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>Yes. Add them to a project as an owner, developer or viewer. Every change is recorded with who made it.</p></details>
+      <details class="q"><summary>Does it redeploy when I push new code?<span class="pm"><svg width="14" height="14"><use href="#plus"/></svg></span></summary><p>If you turn on auto-deploy, yes. Release Lab watches your branch, and a new commit is built, scanned, deployed and checked on its own.</p></details>
+    </div>
+  </div></section>
 </div>
 
 <!-- ======================= NOT FOUND ======================= -->
@@ -317,34 +669,24 @@
     <div class="ctas"><a class="btn primary lg" href="#/">Back to home <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn ghost lg" href="#/docs">Read the docs</a></div></div></section>
 </div>
 
-<!-- ======================= CONTACT ======================= -->
-<div class="page" data-page="contact">
-  <section class="phero"><div class="bg-grid"></div><div class="wrap split x25">
-    <div><span class="eyebrow rv">Get started</span><h1 class="rv d1">Let's get your first project <em class="hl">live.</em></h1><p class="rv d2">Tell us a little about what you're shipping. Once your GitHub account is allowed, you can sign in and deploy your first project yourself.</p>
-      <ul class="ticks rv d3"><li><svg><use href="#check"/></svg>Sign in with GitHub</li><li><svg><use href="#check"/></svg>Python, Node.js and static sites build without a Dockerfile</li><li><svg><use href="#check"/></svg>Every release checked before it stays live</li></ul></div>
-    <form class="panel form rv d2" id="accessForm">
-      <div class="two"><div><label for="n">Name</label><input id="n" required placeholder="Your name"></div><div><label for="e">Work email</label><input id="e" type="email" required placeholder="you@company.com"></div></div>
-      <div><label for="s">Team size</label><select id="s"><option>Just me</option><option>2–10</option><option>11–50</option><option>50+</option></select></div>
-      <div><label for="m">What are you deploying?</label><textarea id="m" rows="4" placeholder="e.g. a Python API and a Node frontend"></textarea></div>
-      <button class="btn primary lg x18">Request access <svg class="arrow"><use href="#arrow"/></svg></button>
-      <p class="form-note" id="formNote" role="status" hidden></p>
-    </form>
-  </div></section>
-</div>
 </main>
 
-<footer class="site">
+<footer class="site" id="footer">
   <div class="ring-deco x26"></div>
-  <div class="wrap">
+  <div class="wrap f-inner">
+    <div class="f-cta">
+      <div><h3>Ready when you are.</h3><p>Create an account, connect a repository, and watch your app go live, checked before it stays live.</p></div>
+      <div class="ctas"><a class="btn light lg magnet" href="/#/projects" data-lab="console">Start deploying <svg class="arrow"><use href="#arrow"/></svg></a><a class="btn outline-light lg" href="#/playground">Try the playground</a></div>
+    </div>
     <div class="fgrid">
       <div class="dark x27"><a href="#/" class="brand"><svg><use href="#logo"/></svg>release<span class="light">lab</span></a><p class="x28">Release visibility, grounded in evidence.</p></div>
-      <div><h4>PRODUCT</h4><a href="#/product">Overview</a><a href="#/features">Features</a><a href="#/pricing">Pricing</a><a href="#/changelog">Changelog</a></div>
-      <div><h4>DEVELOPERS</h4><a href="#/docs">Docs</a><a href="#/docs">API</a><a href="#/docs">Quickstart</a></div>
-      <div><h4>COMPANY</h4><a href="#/company">About</a><a href="#/contact">Contact</a></div>
-      <div><h4>LEGAL</h4><a href="#/company">Privacy</a><a href="#/company">Terms</a></div>
+      <div><h4>PRODUCT</h4><a href="#/services">Services</a><a href="#/product">Overview</a><a href="#/features">Features</a><a href="#/pricing">Pricing</a><a href="#/changelog">Changelog</a></div>
+      <div><h4>LEARN</h4><a href="#/how">How it works</a><a href="#/playground">Playground</a><a href="#/how/glossary">Tech words explained</a><a href="#/docs">Docs</a></div>
+      <div><h4>COMPANY</h4><a href="#/about">About</a><a href="#/contact">Contact</a><a href="#/contact/faq">FAQ</a></div>
     </div>
     <div class="fbottom"><span>© 2026 Release Lab</span><span class="status checking" id="labStatus"><i></i>Checking the lab…</span></div>
   </div>
+  <div class="f-word" id="fWord" aria-hidden="true">releaselab</div>
 </footer>
 
 <script src="site.js"></script>
