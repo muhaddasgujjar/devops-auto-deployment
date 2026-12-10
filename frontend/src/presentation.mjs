@@ -11,13 +11,15 @@ export const statusNames = {
   active: 'Active', archived: 'Archived',
   queued: 'Queued', fetching: 'Fetching source', building: 'Building image', scanning: 'Scanning', succeeded: 'Succeeded', cancelled: 'Cancelled',
   applying: 'Applying', live: 'Live', rolled_back: 'Rolled back', superseded: 'Superseded',
+  attention: 'Needs attention', not_deployed: 'Not deployed', deploying: 'Deploying', healthy: 'Healthy', unhealthy: 'Not answering',
+  restored: 'Previous version restored', not_restored: 'Restore failed', first_release_failed: 'First release failed', disabled: 'Disabled',
 };
 
 export function label(status) { return statusNames[status] || status || 'Unknown'; }
 export function tone(status) {
-  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved', 'active', 'succeeded', 'live'].includes(status)) return 'good';
-  if (['rejected', 'readiness_aborted', 'aborted', 'FAILURE', 'Failed', 'failed', 'firing', 'dead'].includes(status)) return 'bad';
-  if (['inconclusive', 'telemetry_error', 'Error', 'Inconclusive', 'excluded', 'stale', 'unavailable', 'api_unavailable', 'historical', 'proposed', 'applying', 'verifying', 'queued', 'fetching', 'building', 'scanning', 'applying', 'rolled_back'].includes(status)) return 'warn';
+  if (['promoted', 'SUCCESS', 'Successful', 'accepted', 'current', 'recovered', 'delivered', 'resolved', 'active', 'succeeded', 'live', 'healthy', 'restored'].includes(status)) return 'good';
+  if (['rejected', 'readiness_aborted', 'aborted', 'FAILURE', 'Failed', 'failed', 'firing', 'dead', 'attention', 'unhealthy', 'not_restored', 'first_release_failed', 'disabled'].includes(status)) return 'bad';
+  if (['inconclusive', 'telemetry_error', 'Error', 'Inconclusive', 'excluded', 'stale', 'unavailable', 'api_unavailable', 'historical', 'proposed', 'applying', 'verifying', 'queued', 'fetching', 'building', 'scanning', 'applying', 'rolled_back', 'deploying'].includes(status)) return 'warn';
   return 'muted';
 }
 export function scanSummary(artifact) {
@@ -105,4 +107,23 @@ const auditActions = {
 export function auditTitle(entry) {
   const describe = auditActions[entry.action];
   return describe ? describe(entry.data || {}) : entry.action;
+}
+
+const accountActions = {
+  signed_up: 'Account created', signed_in: 'Signed in', sign_in_failed: 'Sign-in failed', signed_out: 'Signed out',
+  password_set: 'Password set', password_changed: 'Password changed', method_linked: 'Sign-in method connected',
+  method_unlinked: 'Sign-in method disconnected', account_disabled: 'Account disabled', account_enabled: 'Account enabled',
+};
+const methodNames = { password: 'password', github: 'GitHub', google: 'Google', access_key: 'access key' };
+/** Plain-language title for an account event, e.g. "Signed in with Google". */
+export function accountEventTitle(entry) {
+  const base = accountActions[entry.action] || entry.action;
+  return entry.method && !['account_disabled', 'account_enabled'].includes(entry.action) ? `${base} · ${methodNames[entry.method] || entry.method}` : base;
+}
+/** "3 min", "2 h 5 min" for a number of seconds; null stays "—". */
+export function seconds(value) {
+  if (value === null || value === undefined) return '—';
+  if (value < 60) return `${Math.round(value)} s`;
+  if (value < 3600) return `${Math.round(value / 60)} min`;
+  return `${Math.floor(value / 3600)} h ${Math.round((value % 3600) / 60)} min`;
 }

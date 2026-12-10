@@ -26,3 +26,26 @@ export type DeployState = 'queued' | 'applying' | 'verifying' | 'live' | 'failed
 export interface Diagnosis { summary: string; cause: string; problems: { pod: string; kind: string; message: string; hint: string }[]; logs?: string[] }
 export interface ReleaseChecks { path: string; requests: number; errors: number; client_errors?: number; error_percent: number; p50_ms: number | null; p95_ms: number | null; max_error_percent: number; max_p95_ms: number; statuses: Record<string, number>; passed: boolean; summary: string }
 export interface ProjectDeployment { id: string; project: string; number: number; build_number: number; image: string; state: DeployState; url: string | null; checks: ReleaseChecks | null; settings: { port: number; health_path: string; readiness_path: string; replicas: number; cpu_millicores: number; memory_mib: number; env: Record<string, string>; check_path?: string; max_error_percent?: number; max_p95_ms?: number }; settings_version: number; previous_id: string | null; manifest_sha256: string | null; diagnosis: Diagnosis | null; failure_stage: string | null; failure_reason: string | null; requested_by: string; requested_at: string; started_at: string | null; finished_at: string | null; live_at: string | null; log_lines: number }
+
+// ---------------------------------------------------------------- accounts and platform-wide pages
+export interface Providers { password: boolean; signup: boolean; github: boolean; google: boolean }
+export interface Account { login: string; name: string | null; email: string | null; avatar_url: string | null; created_at: string; last_login_at: string; disabled_at: string | null;
+  methods: { password: boolean; github: string | null; google: string | null }; admin: boolean; providers: { github: boolean; google: boolean } }
+export interface AccountRow { login: string; name: string | null; email: string | null; avatar_url: string | null; created_at: string; last_login_at: string; disabled_at: string | null;
+  methods: { password: boolean; github: string | null; google: string | null }; admin: boolean }
+export interface OverviewProject { slug: string; display_name: string; repository_url: string | null; branch: string | null; auto_deploy: boolean;
+  status: 'live' | 'building' | 'deploying' | 'attention' | 'not_deployed';
+  latest_build: { number: number; state: string; at: string } | null; latest_deployment: { number: number; state: string; at: string; reason: string | null } | null;
+  live: { number: number; url: string | null; since: string; build_number: number } | null }
+export interface PlatformOverview { projects: OverviewProject[]; counts: { projects: number; live: number; attention: number; in_progress: number };
+  week: { builds: number; builds_failed: number; build_success_percent: number | null; deployments: number; deployments_failed: number; change_failure_percent: number | null; rollbacks: number; lead_time_seconds: number | null } }
+export interface PlatformBuild { project: string; project_name: string; number: number; state: string; trigger: string; branch: string; source_commit: string | null; image: string | null; image_digest: string | null;
+  scan: { tool: string | null; high: number; critical: number } | null; failure_stage: string | null; failure_reason: string | null; requested_by: string; requested_at: string; started_at: string | null; finished_at: string | null }
+export interface PlatformDeployment { project: string; project_name: string; number: number; build_number: number; state: string; image: string; url: string | null;
+  checks: { passed: boolean; requests: number; error_percent: number; p95_ms: number | null; summary: string } | null; failure_stage: string | null; failure_reason: string | null; summary: string | null;
+  previous_number: number | null; requested_by: string; requested_at: string; started_at: string | null; finished_at: string | null; live_at: string | null; outcome?: 'restored' | 'not_restored' | 'first_release_failed' }
+export interface HealthApp { project: string; project_name: string; deployment: number; url: string | null; path: string; live_since: string; healthy: boolean | null; status: number | null; latency_ms: number | null; error: string | null;
+  release_check: { passed: boolean; error_percent: number; p95_ms: number | null } | null }
+export interface PlatformHealth { checked_at: string; apps: HealthApp[]; healthy: number; unhealthy: number }
+export interface PlatformAudit { projects: { id: number; project: string; project_name: string; action: string; version: number; actor: string; created_at: string; data: Record<string, unknown> }[];
+  accounts: { id: number; login: string | null; action: string; method: string | null; actor: string | null; address: string | null; created_at: string }[] }

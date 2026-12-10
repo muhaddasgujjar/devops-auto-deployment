@@ -430,3 +430,56 @@ class MemberAdd(Contract):
 
 class MemberUpdate(Contract):
     role: Literal['owner', 'developer', 'viewer']
+
+
+# ---------------------------------------------------------------- accounts
+EMAIL = re.compile(r'^[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$')
+USERNAME = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{1,37}[A-Za-z0-9])$')
+
+
+class SignUp(Contract):
+    username: str = Field(max_length=39)
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
+    name: str | None = Field(default=None, max_length=200)
+
+    @field_validator('username')
+    @classmethod
+    def valid_username(cls, value):
+        if not USERNAME.match(value) or '--' in value:
+            raise ValueError('Use 3-39 letters, digits or single hyphens, starting and ending with a letter or digit')
+        return value
+
+    @field_validator('email')
+    @classmethod
+    def valid_email(cls, value):
+        if not EMAIL.match(value):
+            raise ValueError('Enter a valid email address')
+        return value
+
+    @field_validator('name')
+    @classmethod
+    def plain_name(cls, value):
+        value = (value or '').strip()
+        if any(ord(c) < 32 for c in value):
+            raise ValueError('The name cannot contain control characters')
+        return value or None
+
+    @field_validator('password')
+    @classmethod
+    def strong_password(cls, value, info):
+        from backend.passwords import password_problem
+        problem = password_problem(value, info.data.get('username'), info.data.get('email'))
+        if problem:
+            raise ValueError(problem)
+        return value
+
+
+class PasswordSignIn(Contract):
+    login: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordChange(Contract):
+    current_password: str | None = Field(default=None, max_length=128)
+    new_password: str = Field(max_length=128)

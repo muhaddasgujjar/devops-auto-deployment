@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, ApiError } from './api';
-import { label, tone, scanSummary, metricValue, observationSummary, freshnessName, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle } from './presentation.mjs';
-import type { Audit, Build, Data, Environment, Release, Recovery, Monitoring, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, RepoToken, AutoDeploy, Session } from './types';
+import { label, tone, short, relative, buildSteps, duration, ACTIVE_BUILD, deploySteps, ACTIVE_DEPLOY, auditTitle, accountEventTitle, seconds } from './presentation.mjs';
+import type { Account, AccountRow, PlatformAudit, PlatformBuild, PlatformDeployment, PlatformHealth, PlatformOverview, Providers, Project, ProjectAudit, ProjectBuild, BuildLog, ProjectDeployment, ReleaseChecks, ProjectMember, ProjectSecret, RepoToken, AutoDeploy, Session } from './types';
 import { emptyForm, formFromProject, validate, createPayload, updatePayload, serverErrors, secretErrors, repoTokenErrors } from './projectForm.mjs';
 import './style.css';
 
@@ -31,9 +31,21 @@ const iconPaths: Record<string, ReactNode> = {
   close: <path d="M6 6l12 12M18 6 6 18"/>,
   edit: <><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/></>,
   empty: <><path d="m3 8 9-5 9 5v12H3V8Z"/><path d="M3 13h5l2 3h4l2-3h5"/></>,
+  user: <><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></>,
+  activity: <path d="M3 12h4l3-8 4 16 3-8h4"/>,
+  eye: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
+  eyeOff: <><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/></>,
 };
 function Icon({ name, className = '' }: { name: string; className?: string }) {
   return <svg className={`icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{iconPaths[name] || iconPaths.info}</svg>;
+}
+/* A password box with an eye button that shows or hides what was typed. */
+function PasswordInput(props: InputHTMLAttributes<HTMLInputElement>) {
+  const [shown, setShown] = useState(false);
+  return <span className="password-field">
+    <input {...props} type={shown ? 'text' : 'password'} spellCheck={false} autoCapitalize="off" autoCorrect="off"/>
+    <button type="button" className="reveal" onClick={() => setShown(v => !v)} aria-label={shown ? 'Hide password' : 'Show password'} aria-pressed={shown} title={shown ? 'Hide password' : 'Show password'}><Icon name={shown ? 'eyeOff' : 'eye'}/></button>
+  </span>;
 }
 function Brand() { return <span className="brand"><span className="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5Z" fill="none" stroke="currentColor" strokeWidth="1.6"/><path d="m8 8 4-2 4 2v4l-4 2v4m0-4-4-2V8m4 2 4-2m-4 2L8 8" fill="none" stroke="currentColor" strokeWidth="1.4"/></svg></span>release<span className="brand-light">lab</span></span>; }
 function Badge({ value, children }: { value: string; children?: ReactNode }) { return <span className={`badge ${tone(value)}`}><span className="dot"/>{children || label(value)}</span>; }
@@ -49,79 +61,335 @@ function useRoute() {
   return route;
 }
 
+const googleMark = <svg className="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.6 12.2c0-.8-.1-1.5-.2-2.2H12v4.2h5.9a5 5 0 0 1-2.2 3.3v2.7h3.6c2.1-1.9 3.3-4.8 3.3-8Z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.3-2.7l-3.6-2.7c-1 .7-2.2 1-3.7 1-2.9 0-5.3-1.9-6.2-4.5H2.1v2.8A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.8 14.1a6.6 6.6 0 0 1 0-4.2V7.1H2.1a11 11 0 0 0 0 9.8l3.7-2.8Z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.6l3.2-3.2A11 11 0 0 0 2.1 7.1l3.7 2.8C6.7 7.3 9.1 5.4 12 5.4Z"/></svg>;
+const githubMark = <svg className="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.3 20.5c.5.1.7-.2.7-.5v-1.8c-2.9.6-3.5-1.4-3.5-1.4-.5-1.2-1.2-1.5-1.2-1.5-1-.7.1-.7.1-.7 1 .1 1.6 1.1 1.6 1.1.9 1.6 2.5 1.1 3.1.9.1-.7.4-1.1.7-1.4-2.3-.3-4.8-1.2-4.8-5.2 0-1.1.4-2.1 1.1-2.8-.1-.3-.5-1.4.1-2.8 0 0 .9-.3 2.9 1.1a10 10 0 0 1 5.3 0c2-1.4 2.9-1.1 2.9-1.1.6 1.4.2 2.5.1 2.8.7.7 1.1 1.7 1.1 2.8 0 4-2.5 4.9-4.8 5.2.4.3.7 1 .7 2v2.9c0 .3.2.6.7.5A10.5 10.5 0 0 0 12 1.5Z"/></svg>;
+
+function fieldErrors(failure: unknown): Record<string, string> {
+  const detail = failure instanceof ApiError ? failure.detail : null;
+  if (!Array.isArray(detail)) return {};
+  return Object.fromEntries(detail.map((item: { field: string; message: string }) => [item.field, item.message]));
+}
+function problem(failure: unknown) {
+  if (failure instanceof ApiError && typeof failure.detail === 'string') return failure.detail;
+  return (failure as Error).message;
+}
+
 function SignIn({ onSession, notice }: { onSession: (session: Session) => void; notice: string }) {
-  const [key, setKey] = useState(''); const [error, setError] = useState(notice); const [busy, setBusy] = useState(false);
-  const [github, setGithub] = useState(false);
-  useEffect(() => { api<{ github: boolean }>('/auth/providers').then(p => setGithub(p.github)).catch(() => setGithub(false)); }, []);
-  async function submit(event: FormEvent) {
-    event.preventDefault(); if (!key.trim() || busy) return;
-    setBusy(true); setError(''); const supplied = key.trim(); setKey('');
-    try { onSession(await api<Session>('/auth/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: supplied }) })); }
-    catch (failure) { setError(failure instanceof ApiError && failure.status === 401 ? 'That access key was not recognized.' : (failure as Error).message); }
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [providers, setProviders] = useState<Providers | null>(null);
+  const [login, setLogin] = useState(''); const [password, setPassword] = useState('');
+  const [username, setUsername] = useState(''); const [email, setEmail] = useState(''); const [confirm, setConfirm] = useState('');
+  const [key, setKey] = useState('');
+  const [error, setError] = useState(notice); const [errors, setErrors] = useState<Record<string, string>>({}); const [busy, setBusy] = useState(false);
+  useEffect(() => { api<Providers>('/auth/providers').then(setProviders).catch(() => setProviders({ password: true, signup: false, github: false, google: false })); }, []);
+  function switchTo(next: 'signin' | 'signup') { setMode(next); setError(''); setErrors({}); setPassword(''); setConfirm(''); }
+  async function post(path: string, body: unknown) {
+    setBusy(true); setError(''); setErrors({});
+    try { onSession(await api<Session>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })); }
+    catch (failure) { const fields = fieldErrors(failure); setErrors(fields); setError(Object.keys(fields).length ? 'Check the highlighted fields.' : problem(failure)); setPassword(''); setConfirm(''); }
     finally { setBusy(false); }
   }
-  return <main className="login"><section className="login-story"><Brand/><div className="login-heading"><span className="eyebrow">THE DELIVERY CONSOLE</span><h1>Know what shipped.<br/><em>Understand why.</em></h1><p>A clear view of the release you want, the version serving traffic, and the evidence behind each decision.</p><div className="story-flow"><span><Icon name="git"/>Source</span><Icon name="arrow"/><span><Icon name="build"/>Build</span><Icon name="arrow"/><span><Icon name="shield"/>Observe</span></div></div><footer>Release visibility, grounded in evidence.<a className="site-link" href="/site/">About Release Lab</a></footer></section><section className="login-form-panel"><div className="mobile-brand"><Brand/></div><div className="login-form"><span className="login-lock"><Icon name="key"/></span><h2>Welcome to your release lab</h2><p>Sign in to inspect your environment.</p>{github && <><a className="button github-sign-in" href="/auth/github/start"><Icon name="git"/>Sign in with GitHub</a><p className="input-help">Only GitHub accounts an administrator has allowed can sign in.</p></>}<details className="key-sign-in" open={!github}><summary>{github ? 'Use an access key instead' : 'Access key'}</summary><form onSubmit={submit}><label htmlFor="access-key">Access key</label><input id="access-key" type="password" name="access-key" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} placeholder="Enter your access key" required aria-describedby="key-help"/><p id="key-help" className="input-help">Use the key issued for your role. Your access stays permission-scoped.</p>{error && <div className="form-error" role="alert"><Icon name="info"/>{error}</div>}<button className="button primary sign-in" disabled={busy || !key.trim()}>{busy ? 'Signing in…' : 'Sign in'}<Icon name="arrow"/></button></form></details><div className="login-foot"><Icon name="lock"/><span>This portal does not save your access key.</span></div></div><span className="login-version">RELEASE LAB / LOCAL WORKSPACE</span></section></main>;
+  function signIn(event: FormEvent) { event.preventDefault(); if (!busy && login.trim() && password) void post('/auth/login', { login: login.trim(), password }); }
+  function signUp(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    if (password !== confirm) { setErrors({ confirm: 'The passwords do not match.' }); setError('Check the highlighted fields.'); return; }
+    void post('/auth/signup', { username: username.trim(), email: email.trim(), password });
+  }
+  function keySignIn(event: FormEvent) { event.preventDefault(); const supplied = key.trim(); setKey(''); if (supplied && !busy) void post('/auth/session', { key: supplied }); }
+  const sso = providers && (providers.google || providers.github);
+  return <main className="login"><section className="login-story"><Brand/><div className="login-heading"><span className="eyebrow">THE DELIVERY CONSOLE</span><h1>Bring your code.<br/><em>We ship it safely.</em></h1><p>Connect a repository, and Release Lab builds it, scans it, deploys it, checks it and rolls it back if the new version misbehaves.</p><div className="story-flow"><span><Icon name="git"/>Source</span><Icon name="arrow"/><span><Icon name="build"/>Build</span><Icon name="arrow"/><span><Icon name="shield"/>Verify</span></div></div><footer>Release visibility, grounded in evidence.<a className="site-link" href="/site/">About Release Lab</a></footer></section>
+    <section className="login-form-panel"><div className="mobile-brand"><Brand/></div><div className="login-form">
+      <span className="login-lock"><Icon name={mode === 'signin' ? 'key' : 'user'}/></span>
+      <h2>{mode === 'signin' ? 'Sign in to Release Lab' : 'Create your account'}</h2>
+      <p>{mode === 'signin' ? 'Use your username or email and password, or continue with Google or GitHub.' : 'Pick a username and password. You can connect Google or GitHub later.'}</p>
+      {sso && <div className="sso-buttons">
+        {providers.google && <a className="button sso google" href="/auth/google/start">{googleMark}Continue with Google</a>}
+        {providers.github && <a className="button sso github" href="/auth/github/start">{githubMark}Continue with GitHub</a>}
+        <div className="divider"><span>or</span></div></div>}
+      {mode === 'signin' ? <form onSubmit={signIn} noValidate>
+        <label htmlFor="login">Username or email</label>
+        <input id="login" name="username" autoComplete="username" value={login} onChange={e => setLogin(e.target.value)} required autoFocus/>
+        <label htmlFor="password" className="spaced">Password</label>
+        <PasswordInput id="password" name="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required/>
+        {error && <div className="form-error" role="alert"><Icon name="info"/>{error}</div>}
+        <button className="button primary sign-in" disabled={busy || !login.trim() || !password}>{busy ? 'Signing in…' : 'Sign in'}<Icon name="arrow"/></button>
+        {providers?.signup && <p className="auth-switch">New here? <button type="button" className="link-button" onClick={() => switchTo('signup')}>Create an account</button></p>}
+      </form> : <form onSubmit={signUp} noValidate>
+        <label htmlFor="username">Username</label>
+        <input id="username" name="username" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} aria-invalid={Boolean(errors.username)} aria-describedby="username-help" required autoFocus/>
+        <p id="username-help" className={errors.username ? 'field-error' : 'input-help'}>{errors.username || '3–39 letters, digits or hyphens. Teammates add you to projects by this name.'}</p>
+        <label htmlFor="email" className="spaced">Email</label>
+        <input id="email" type="email" name="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} aria-invalid={Boolean(errors.email)} required/>
+        {errors.email && <p className="field-error">{errors.email}</p>}
+        <label htmlFor="new-password" className="spaced">Password</label>
+        <PasswordInput id="new-password" name="new-password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} aria-invalid={Boolean(errors.password)} aria-describedby="password-help" required/>
+        <p id="password-help" className={errors.password ? 'field-error' : 'input-help'}>{errors.password || 'At least 10 characters. A short phrase works well.'}</p>
+        <label htmlFor="confirm" className="spaced">Confirm password</label>
+        <PasswordInput id="confirm" name="confirm" autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)} aria-invalid={Boolean(errors.confirm)} required/>
+        {errors.confirm && <p className="field-error">{errors.confirm}</p>}
+        {error && <div className="form-error" role="alert"><Icon name="info"/>{error}</div>}
+        <button className="button primary sign-in" disabled={busy || !username.trim() || !email.trim() || !password || !confirm}>{busy ? 'Creating account…' : 'Create account'}<Icon name="arrow"/></button>
+        <p className="auth-switch">Already have an account? <button type="button" className="link-button" onClick={() => switchTo('signin')}>Sign in</button></p>
+      </form>}
+      <details className="key-sign-in"><summary>Operator access key</summary><form onSubmit={keySignIn}><label htmlFor="access-key">Access key</label><PasswordInput id="access-key" name="access-key" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} placeholder="For operators and automation" aria-describedby="key-help"/><p id="key-help" className="input-help">Access keys are for services and break-glass operator access. People should use an account.</p><button className="button secondary sign-in" disabled={busy || !key.trim()}>Use access key</button></form></details>
+      <div className="login-foot"><Icon name="lock"/><span>Passwords are stored only as salted scrypt hashes.</span></div>
+    </div><span className="login-version">RELEASE LAB / LOCAL WORKSPACE</span></section></main>;
 }
 
-function ReleaseTable({ releases }: { releases: Release[] }) {
-  if (!releases.length) return <Empty title="No matching releases">Try another search or wait for a release observation.</Empty>;
-  return <div className="table-scroll"><table><thead><tr><th>Release</th><th>Decision</th><th>Source</th><th>Scan evidence</th><th>Observed</th><th><span className="sr-only">Details</span></th></tr></thead><tbody>{releases.map(release => { const scan = scanSummary(release.artifact); return <tr key={release.id}><td><a className="release-link" href={`#/releases/${encodeURIComponent(release.id)}`}><span className="release-number">#{release.build.number}</span><span>{release.build.job}</span></a></td><td><Badge value={release.status}/></td><td><span className="source-cell"><Icon name="git"/><code title={release.build.source_commit}>{short(release.build.source_commit, 8)}</code></span></td><td><span className={`scan-label ${scan.tone}`}><Icon name="shield"/>{scan.text}</span></td><td><time title={date(release.observed_at)}>{relative(release.observed_at)}</time></td><td><a className="row-arrow" href={`#/releases/${encodeURIComponent(release.id)}`} aria-label={`View release ${release.build.number}`}><Icon name="chevron"/></a></td></tr>; })}</tbody></table></div>;
+// ---------------------------------------------------------------- Platform-wide pages (sidebar)
+
+/** Load a path, again whenever tick changes, and every pollMs while the tab is visible. */
+function useLoad<T>(path: string, tick: number, onExpired: (message: string) => void, pollMs = 0) {
+  const [data, setData] = useState<T | null>(null); const [error, setError] = useState('');
+  useEffect(() => {
+    let stopped = false; let active = new AbortController();
+    const load = () => {
+      active.abort(); active = new AbortController();
+      api<T>(path, { signal: active.signal }).then(value => { if (!stopped) { setData(value); setError(''); } }).catch(failure => {
+        if (stopped || (failure as Error).name === 'AbortError') return;
+        if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setError(problem(failure));
+      });
+    };
+    load();
+    const timer = pollMs ? setInterval(() => { if (!document.hidden) load(); }, pollMs) : undefined;
+    return () => { stopped = true; active.abort(); if (timer) clearInterval(timer); };
+  }, [path, tick, pollMs, onExpired]);
+  return { data, error };
+}
+type PageProps = { tick: number; onExpired: (message: string) => void };
+const projectLink = (slug: string, tail = '') => `#/projects/${encodeURIComponent(slug)}${tail}`;
+function Loading({ label: text }: { label: string }) { return <div className="skeleton" aria-label={text}><span/><span/><span/></div>; }
+function Failed({ title, error }: { title: string; error: string }) { return <section className="section-panel"><Empty title={title}>{error}</Empty></section>; }
+
+function OverviewPage({ tick, onExpired, session }: PageProps & { session: Session }) {
+  const { data, error } = useLoad<PlatformOverview>('/platform/overview', tick, onExpired, 15000);
+  const heading = <div className="page-heading"><div><span className="eyebrow">WORKSPACE</span><h1>Overview</h1><p>Every application you can see: what is live, what is moving and what needs you.</p></div>
+    {canCreate(session) && <a className="button primary" href="#/projects/new"><Icon name="plus"/>New project</a>}</div>;
+  if (error && !data) return <>{heading}<Failed title="The overview is unavailable" error={error}/></>;
+  if (!data) return <>{heading}<Loading label="Loading overview"/></>;
+  const w = data.week;
+  return <>{heading}
+    <div className="summary-grid">
+      <div className="summary-item"><span>Applications live</span><strong>{data.counts.live}<small> / {data.counts.projects}</small></strong><span>{data.counts.in_progress ? `${data.counts.in_progress} building or deploying` : 'Active projects'}</span></div>
+      <div className="summary-item"><span>Need attention</span><strong className={data.counts.attention ? 'bad-text' : ''}>{data.counts.attention}</strong><span>Last release failed or was rolled back</span></div>
+      <div className="summary-item"><span>Builds · 7 days</span><strong>{w.builds}</strong><span>{w.build_success_percent === null ? 'None finished yet' : `${w.build_success_percent}% succeeded`}</span></div>
+      <div className="summary-item"><span>Change failure · 7 days</span><strong>{w.change_failure_percent === null ? '—' : `${w.change_failure_percent}%`}</strong><span>{w.deployments} releases · {w.rollbacks} rolled back · lead time {seconds(w.lead_time_seconds)}</span></div>
+    </div>
+    <section className="section-panel"><div className="section-heading"><div><h2>Applications</h2><p>Live address, latest build and latest release for each active project.</p></div><a className="text-link" href="#/projects">All projects <Icon name="arrow"/></a></div>
+      {!data.projects.length ? <Empty title="No applications yet">{canCreate(session) ? <>Create a project from a Git repository and Release Lab will build and deploy it. <a className="text-link" href="#/projects/new">New project <Icon name="arrow"/></a></> : 'Ask a project owner to add you to a project.'}</Empty> :
+      <div className="table-scroll"><table><thead><tr><th>Application</th><th>Status</th><th>Live version</th><th>Latest build</th><th>Latest release</th><th><span className="sr-only">Open</span></th></tr></thead>
+        <tbody>{data.projects.map(p => <tr key={p.slug}>
+          <td><a className="release-link" href={projectLink(p.slug)}><strong>{p.display_name}</strong><span>{p.slug}{p.auto_deploy ? ' · auto-deploy' : ''}</span></a></td>
+          <td><Badge value={p.status}/></td>
+          <td>{p.live ? <span className="stack"><a className="public-link" href={p.live.url || '#'} target="_blank" rel="noopener noreferrer">{p.live.url?.replace(/^https?:\/\//, '') || 'No address'} ↗</a><span className="subtle">release #{p.live.number} · since {relative(p.live.since)}</span></span> : <span className="not-recorded">Not serving</span>}</td>
+          <td>{p.latest_build ? <a className="text-link" href={projectLink(p.slug, `/builds/${p.latest_build.number}`)}>#{p.latest_build.number} <Badge value={p.latest_build.state}/></a> : <span className="not-recorded">No builds</span>}</td>
+          <td>{p.latest_deployment ? <a className="text-link" href={projectLink(p.slug, `/deployments/${p.latest_deployment.number}`)} title={p.latest_deployment.reason || undefined}>#{p.latest_deployment.number} <Badge value={p.latest_deployment.state}/></a> : <span className="not-recorded">Never released</span>}</td>
+          <td><a className="row-link" href={projectLink(p.slug)} aria-label={`Open ${p.display_name}`}><Icon name="chevron"/></a></td>
+        </tr>)}</tbody></table></div>}
+    </section>
+    <div className="principle"><Icon name="info"/><span>Every release is checked with real requests before it counts as live. A failing release is rolled back to the previous version automatically.</span></div></>;
 }
 
-function Overview({ data, disconnected, onCopy }: { data: Data; disconnected: boolean; onCopy: (value: string) => void }) {
-  const env = data.environment; const desired = env.desired; const stable = env.stable;
-  const freshness = disconnected ? 'api_unavailable' : env.freshness;
-  const synced = desired && stable && desired.id === stable.id;
-  const blocked = data.releases.filter(r => ['rejected', 'readiness_aborted', 'inconclusive', 'telemetry_error', 'aborted'].includes(r.status)).length;
-  return <><div className="page-heading"><div><span className="eyebrow">ENVIRONMENT / {env.name.toUpperCase()}</span><h1>Environment overview</h1><p>Desired state, serving state, and the decisions between them.</p></div><span className="environment-label"><span className="dot"/>{env.name}</span></div>
-    <section className="environment-panel"><div className="panel-top"><div className="panel-title"><Icon name="releases"/><h2>{env.project}</h2><span className="subtle-tag">{env.name}</span></div><Badge value={freshness}>{freshnessName(freshness)}</Badge></div>{!desired && !env.stable_revision ? <Empty title="No release has been recorded">Your environment will appear here after an observation is received.</Empty> : <div className="state-comparison"><div className="release-state serving"><span className="state-caption"><span className={`state-indicator ${freshness !== 'current' ? 'historical-indicator' : ''}`}/>{freshness === 'current' ? 'SERVING TRAFFIC' : 'LAST RECORDED STABLE'}</span><div className="state-number">{stable ? `#${stable.build.number}` : 'Recorded revision'}<span>Stable release</span></div><div className="state-reference"><Icon name="git"/><Code value={stable?.build.source_commit || env.stable_revision?.split('-jenkins-')[0]} onCopy={onCopy}/></div><dl className="compact-meta"><div><dt>Pod hash</dt><dd><Code value={env.stable_hash}/></dd></div><div><dt>Last observed</dt><dd title={date(env.last_observed_at)}>{relative(env.last_observed_at)}</dd></div></dl></div><div className="state-link"><span className={synced ? 'link-confirmed' : 'link-pending'}><Icon name={synced ? 'check' : 'arrow'}/></span><span>{synced ? 'Same release' : 'Separate states'}</span></div><div className="release-state"><span className="state-caption">DESIRED CANDIDATE</span><div className="state-number">{desired ? `#${desired.build.number}` : 'Not recorded'}<span>{desired ? <Badge value={desired.status}/> : 'No candidate'}</span></div><div className="state-reference"><Icon name="git"/><Code value={desired?.build.source_commit} onCopy={onCopy}/></div><dl className="compact-meta"><div><dt>Environment Git</dt><dd><Code value={desired?.environment_commit}/></dd></div><div><dt>Candidate hash</dt><dd><Code value={desired?.candidate_hash}/></dd></div></dl></div></div>}<div className="panel-foot"><Icon name="clock"/><span>Observation: {date(env.last_observed_at)}</span><span className="foot-version">State version {env.version}</span></div></section>
-    <div className="summary-grid"><div className="summary-item"><span>Recorded releases</span><strong>{data.releases.length}</strong><span>Latest release records</span></div><div className="summary-item"><span>Promotion blocked</span><strong>{blocked}<Icon name="shield"/></strong><span>Rejected or awaiting clear evidence</span></div><div className="summary-item"><span>Failed CI builds</span><strong>{data.builds.filter(b => b.result === 'FAILURE').length}</strong><span>Publication did not proceed</span></div><div className="summary-item"><span>Serving scan evidence</span><strong className="summary-text">{scanSummary(stable?.artifact).text}</strong><span>Reported findings; missing stays unknown</span></div></div>
-    <section className="section-panel"><div className="section-heading"><div><h2>Recent releases</h2><p>Follow each candidate from source to decision.</p></div><a className="text-link" href="#/releases">View all releases <Icon name="arrow"/></a></div><ReleaseTable releases={data.releases.slice(0, 6)}/></section>
-    <div className="principle"><Icon name="info"/><span>CI success records publication. Promotion is a separate controller decision.</span><span>Git → Argo CD → Rollouts</span></div></>;
+function ReleasesPage({ tick, onExpired }: PageProps) {
+  const { data, error } = useLoad<PlatformDeployment[]>('/platform/deployments?limit=200', tick, onExpired, 15000);
+  const [search, setSearch] = useState(''); const [state, setState] = useState('all');
+  const heading = <div className="page-heading"><div><span className="eyebrow">DELIVERY HISTORY</span><h1>Releases</h1><p>Every deployment across your projects, with its release check result.</p></div>{data && <span className="record-count">{data.length} records</span>}</div>;
+  if (error && !data) return <>{heading}<Failed title="Releases are unavailable" error={error}/></>;
+  if (!data) return <>{heading}<Loading label="Loading releases"/></>;
+  const shown = data.filter(d => (state === 'all' || d.state === state) && `${d.project} ${d.project_name} ${d.number} ${d.build_number} ${d.requested_by}`.toLowerCase().includes(search.toLowerCase()));
+  return <>{heading}<section className="section-panel">
+    <div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search releases" placeholder="Search project, number or person…" value={search} onChange={e => setSearch(e.target.value)}/></label>
+      <select aria-label="Filter by state" value={state} onChange={e => setState(e.target.value)}><option value="all">All states</option>{Array.from(new Set(data.map(d => d.state))).map(s => <option key={s} value={s}>{label(s)}</option>)}</select></div>
+    {!shown.length ? <Empty title={data.length ? 'No matching releases' : 'No releases yet'}>{data.length ? 'Try another search or state.' : 'Deploy a successful build from a project page and it will appear here.'}</Empty> :
+    <div className="table-scroll"><table><thead><tr><th>Release</th><th>State</th><th>Build</th><th>Release check</th><th>Outcome</th><th>Requested</th></tr></thead>
+      <tbody>{shown.map(d => <tr key={`${d.project}-${d.number}`}>
+        <td><a className="release-link" href={projectLink(d.project, `/deployments/${d.number}`)}><strong>{d.project_name} #{d.number}</strong><span>{d.project}</span></a></td>
+        <td><Badge value={d.state}/></td>
+        <td><a className="text-link" href={projectLink(d.project, `/builds/${d.build_number}`)}>#{d.build_number}</a></td>
+        <td>{d.checks ? <span className={`scan-label ${d.checks.passed ? 'good' : 'bad'}`} title={d.checks.summary}><Icon name={d.checks.passed ? 'check' : 'info'}/>{d.checks.passed ? 'Passed' : 'Failed'} · {d.checks.error_percent}% errors{d.checks.p95_ms !== null ? ` · p95 ${d.checks.p95_ms} ms` : ''}</span> : <span className="not-recorded">Not run</span>}</td>
+        <td className="outcome-cell">{d.failure_reason ? <span title={d.failure_reason}>{d.summary || d.failure_reason}</span> : d.state === 'live' ? 'Serving' : d.state === 'superseded' ? `Replaced ${relative(d.finished_at)}` : '—'}</td>
+        <td><span className="stack"><time title={date(d.requested_at)}>{relative(d.requested_at)}</time><span className="subtle">{who(d.requested_by)}</span></span></td>
+      </tr>)}</tbody></table></div>}
+    <div className="table-footer">{shown.length} of {data.length} · latest 200 releases</div></section></>;
 }
 
-function Releases({ releases }: { releases: Release[] }) {
-  const [search, setSearch] = useState(''); const [filter, setFilter] = useState('all');
-  const filtered = releases.filter(r => (filter === 'all' || r.status === filter) && `${r.build.number} ${r.build.source_commit} ${r.environment_commit} ${label(r.status)}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="page-heading"><div><span className="eyebrow">DELIVERY HISTORY</span><h1>Releases</h1><p>Inspect candidate decisions and the evidence retained for each release.</p></div><span className="record-count">{releases.length} records</span></div><section className="section-panel"><div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search releases" placeholder="Search build, source or commit…" value={search} onChange={e => setSearch(e.target.value)}/></label><select aria-label="Filter release decision" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All decisions</option>{Array.from(new Set(releases.map(r => r.status))).map(status => <option key={status} value={status}>{label(status)}</option>)}</select></div><ReleaseTable releases={filtered}/><div className="table-footer">{filtered.length} matching records · latest 100 releases at most</div></section></>;
+function BuildsPage({ tick, onExpired }: PageProps) {
+  const { data, error } = useLoad<PlatformBuild[]>('/platform/builds?limit=200', tick, onExpired, 15000);
+  const [search, setSearch] = useState(''); const [state, setState] = useState('all');
+  const heading = <div className="page-heading"><div><span className="eyebrow">SUPPLY CHAIN</span><h1>Builds & artifacts</h1><p>Every image built from your repositories, with its source commit and vulnerability scan.</p></div>{data && <span className="record-count">{data.length} builds</span>}</div>;
+  if (error && !data) return <>{heading}<Failed title="Builds are unavailable" error={error}/></>;
+  if (!data) return <>{heading}<Loading label="Loading builds"/></>;
+  const shown = data.filter(b => (state === 'all' || b.state === state) && `${b.project} ${b.project_name} ${b.number} ${b.source_commit || ''} ${b.branch}`.toLowerCase().includes(search.toLowerCase()));
+  return <>{heading}<section className="section-panel">
+    <div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search builds" placeholder="Search project, commit or branch…" value={search} onChange={e => setSearch(e.target.value)}/></label>
+      <select aria-label="Filter by state" value={state} onChange={e => setState(e.target.value)}><option value="all">All states</option>{Array.from(new Set(data.map(b => b.state))).map(s => <option key={s} value={s}>{label(s)}</option>)}</select></div>
+    {!shown.length ? <Empty title={data.length ? 'No matching builds' : 'No builds yet'}>{data.length ? 'Try another search or state.' : 'Start a build from a project page, or turn on auto-deploy.'}</Empty> :
+    <div className="table-scroll"><table><thead><tr><th>Build</th><th>State</th><th>Source</th><th>Scan</th><th>Image</th><th>Duration</th><th>Requested</th></tr></thead>
+      <tbody>{shown.map(b => <tr key={`${b.project}-${b.number}`}>
+        <td><a className="release-link" href={projectLink(b.project, `/builds/${b.number}`)}><strong>{b.project_name} #{b.number}</strong><span>{b.project}{b.trigger === 'auto' ? ' · auto' : ''}</span></a></td>
+        <td><Badge value={b.state}/>{b.failure_reason && <span className="subtle block" title={b.failure_reason}>{b.failure_stage}</span>}</td>
+        <td><span className="source-cell"><Icon name="git"/>{b.source_commit ? <code title={b.source_commit}>{short(b.source_commit, 8)}</code> : <span className="not-recorded">—</span>}<span className="subtle">{b.branch}</span></span></td>
+        <td>{b.scan ? <span className={`scan-label ${b.scan.critical || b.scan.high ? 'bad' : 'good'}`}><Icon name="shield"/>{b.scan.critical} critical · {b.scan.high} high</span> : <span className="not-recorded">Not scanned</span>}</td>
+        <td>{b.image_digest ? <code title={`${b.image}`}>{short(b.image_digest.replace('sha256:', ''), 12)}</code> : <span className="not-recorded">—</span>}</td>
+        <td>{b.started_at ? duration(b.started_at, b.finished_at) : '—'}</td>
+        <td><span className="stack"><time title={date(b.requested_at)}>{relative(b.requested_at)}</time><span className="subtle">{who(b.requested_by)}</span></span></td>
+      </tr>)}</tbody></table></div>}
+    <div className="table-footer">{shown.length} of {data.length} · latest 200 builds</div></section></>;
 }
 
-function BuildHistory({ builds, releases }: { builds: Build[]; releases: Release[] }) {
-  const [search, setSearch] = useState('');
-  const filtered = builds.filter(b => `${b.number} ${b.source_commit} ${b.job} ${b.result}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="page-heading"><div><span className="eyebrow">SUPPLY CHAIN</span><h1>Builds & artifacts</h1><p>CI outcomes and reported scan evidence, kept separate from promotion.</p></div></div><section className="section-panel"><div className="table-toolbar"><label className="search-field"><Icon name="search"/><input aria-label="Search builds" placeholder="Search build, source or result…" value={search} onChange={e => setSearch(e.target.value)}/></label><span className="subtle">{filtered.length} builds</span></div>{filtered.length ? <div className="table-scroll"><table><thead><tr><th>Build</th><th>CI result</th><th>Source</th><th>Scan evidence</th><th>SBOM</th><th>Release</th></tr></thead><tbody>{filtered.map(build => { const release = releases.find(r => r.build.id === build.id); const scan = scanSummary(build.artifact); return <tr key={build.id}><td><div className="release-link"><strong>#{build.number}</strong><span>{build.job}</span></div></td><td><Badge value={build.result}/></td><td><code title={build.source_commit}>{short(build.source_commit, 8)}</code></td><td><span className={`scan-label ${scan.tone}`}>{scan.text}</span></td><td>{build.artifact?.refs?.['sbom.json'] ? <span className="reference-present"><Icon name="check"/>Hash recorded</span> : <span className="not-recorded">Not recorded</span>}</td><td>{release ? <a className="text-link" href={`#/releases/${release.id}`}>View release <Icon name="arrow"/></a> : <span className="not-recorded">No release</span>}</td></tr>; })}</tbody></table></div> : <Empty title="No matching builds">Try another source or build number.</Empty>}<div className="table-footer">Latest 100 builds at most · scan results reflect recorded evidence</div></section></>;
+function RecoveriesPage({ tick, onExpired }: PageProps) {
+  const { data, error } = useLoad<PlatformDeployment[]>('/platform/recoveries?limit=200', tick, onExpired, 15000);
+  const heading = <div className="page-heading"><div><span className="eyebrow">AUTOMATIC ROLLBACK</span><h1>Recovery history</h1><p>Releases that failed their checks after reaching the cluster, and what the platform did about it.</p></div>{data && <span className="record-count">{data.length} incidents</span>}</div>;
+  const note = <div className="notice"><Icon name="info"/><div><strong>How recovery works</strong><p>A new version must become ready and pass the release check (real requests against its health path). If it does not, the previous live version is restored and confirmed on the public address. The first release of a project has nothing to restore.</p></div></div>;
+  if (error && !data) return <>{heading}{note}<Failed title="Recovery history is unavailable" error={error}/></>;
+  if (!data) return <>{heading}{note}<Loading label="Loading recoveries"/></>;
+  return <>{heading}{note}
+    {!data.length ? <section className="section-panel"><Empty title="No failed releases">Every release so far went live cleanly, or nothing has been deployed yet.</Empty></section> :
+    <section className="section-panel"><ol className="recovery-list">{data.map(d => <li key={`${d.project}-${d.number}`}>
+      <div className="recovery-head"><a className="release-link" href={projectLink(d.project, `/deployments/${d.number}`)}><strong>{d.project_name} · release #{d.number}</strong><span>build #{d.build_number} · {date(d.requested_at)}</span></a><Badge value={d.outcome || d.state}/></div>
+      <p className="recovery-reason">{d.summary || d.failure_reason}</p>
+      <div className="recovery-meta"><span>Failed at: <strong>{d.failure_stage || '—'}</strong></span>
+        {d.previous_number ? <span>{d.outcome === 'restored' ? 'Restored' : 'Tried to restore'} <a className="text-link" href={projectLink(d.project, `/deployments/${d.previous_number}`)}>release #{d.previous_number}</a></span> : <span>No earlier version to restore</span>}
+        {d.checks && <span>Release check: {d.checks.error_percent}% errors over {d.checks.requests} requests</span>}
+        <span>Requested by {who(d.requested_by)}</span></div>
+    </li>)}</ol></section>}</>;
 }
 
-function Details({ release, onCopy }: { release: Release; onCopy: (value: string) => void }) {
-  const scan = scanSummary(release.artifact);
-  function download() { const url = URL.createObjectURL(new Blob([JSON.stringify(release, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `release-${release.build.number}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-  return <><a href="#/releases" className="back-link"><Icon name="back"/>All releases</a><div className="page-heading"><div><span className="eyebrow">RELEASE EVIDENCE</span><h1>Release #{release.build.number} <Badge value={release.status}/></h1><p>{release.build.job} · observed {date(release.observed_at)}</p></div><button className="button secondary" onClick={download}><Icon name="download"/>Download record</button></div>
-    <div className="detail-grid"><section className="section-panel"><div className="section-heading"><h2>Release identity</h2><Icon name="git"/></div><dl className="identity-list">{[['Source commit', release.build.source_commit], ['Environment Git', release.environment_commit], ['Candidate hash', release.candidate_hash], ['Registry image digest', release.artifact.image], ['Scanned image ID', release.artifact.scanned_image_id]].map(([name, value]) => <div key={name}><dt>{name}</dt><dd><Code value={value} full onCopy={onCopy}/></dd></div>)}</dl></section><section className="section-panel"><div className="section-heading"><h2>Supply-chain evidence</h2><Icon name="shield"/></div><div className="scan-focus"><span className={`scan-focus-icon ${scan.tone}`}><Icon name="shield"/></span><strong>{scan.text}</strong><p>{scan.tone === 'muted' ? 'A scan result is not present in this release record.' : 'Reported HIGH / CRITICAL findings for the recorded artifact.'}</p></div><div className="artifact-list">{Object.entries(release.artifact.refs || {}).map(([name, hash]) => <div key={name}><span>{name}</span><Code value={hash} onCopy={onCopy}/></div>)}{!Object.keys(release.artifact.refs || {}).length && <p className="subtle">No artifact hashes recorded.</p>}</div><div className="panel-note">Original scan and SBOM files remain in the CI archive. This view retains their recorded hashes.</div></section></div>
-    <section className="section-panel"><div className="section-heading"><div><h2>Candidate analysis</h2><p>Results belong to this candidate, not an earlier release.</p></div></div>{release.analyses.length ? release.analyses.map(analysis => <div className="analysis" key={analysis.id}><div className="analysis-heading"><code>{analysis.name}</code><Badge value={analysis.phase}>{analysis.phase}</Badge></div><div className="metric-grid">{(analysis.data.metrics || []).map(metric => <div className="metric" key={metric.name}><span>{metric.name === 'candidate-error-ratio' ? 'HTTP error ratio' : metric.name === 'candidate-p95-latency' ? 'P95 latency' : metric.name}</span><strong>{metricValue(metric)}</strong><Badge value={metric.phase}>{metric.phase}</Badge>{metric.measurements?.at(-1)?.message && <details><summary>Provider message</summary><pre>{metric.measurements.at(-1)?.message}</pre></details>}</div>)}</div></div>) : <Empty title="No analysis result recorded">A readiness timeout can abort a candidate before analysis starts.</Empty>}</section>
-    <section className="section-panel"><div className="section-heading"><div><h2>Stable-service observations</h2><p>Finite client samples, not a production availability guarantee.</p></div></div><div className="observations">{release.observations.map(observation => <article className={`observation ${observation.quality === 'excluded' ? 'excluded-observation' : ''}`} key={observation.id}><div className="observation-heading"><Badge value={observation.quality}>{observationSummary(observation)}</Badge><time>{date(observation.data.observed_at)}</time></div>{observation.quality === 'excluded' && <div className="observation-warning"><Icon name="info"/>{observation.data.exclusion_reason || 'This observation is excluded from acceptance.'}</div>}<div className="observation-stats"><div><span>Stable requests</span><strong>{observation.stable_requests || 'Not measured'}</strong></div><div><span>Non-200 responses</span><strong>{observation.stable_requests ? observation.stable_non_200 : 'Not measured'}</strong></div><div className="observation-revision"><span>Serving revision</span><Code value={observation.data.stable_revision} full onCopy={onCopy}/></div></div>{observation.data.availability_boundary && <p className="observation-boundary">{observation.data.availability_boundary}</p>}</article>)}{!release.observations.length && <Empty title="No client observations recorded"/>}</div></section></>;
+function MonitoringPage({ tick, onExpired }: PageProps) {
+  const { data, error } = useLoad<PlatformHealth>('/platform/health', tick, onExpired, 30000);
+  const heading = <div className="page-heading"><div><span className="eyebrow">LIVE SIGNALS</span><h1>Monitoring</h1><p>Each live application's health path, probed by the platform every 30 seconds while this page is open.</p></div>
+    {data && <Badge value={data.unhealthy ? 'unhealthy' : 'healthy'}>{data.unhealthy ? `${data.unhealthy} not answering` : data.apps.length ? 'All answering' : 'Nothing live'}</Badge>}</div>;
+  if (error && !data) return <>{heading}<Failed title="Monitoring is unavailable" error={error}/></>;
+  if (!data) return <>{heading}<Loading label="Probing live applications"/></>;
+  const latencies = data.apps.map(a => a.latency_ms).filter((v): v is number => v !== null);
+  return <>{heading}
+    <div className="summary-grid">
+      <div className="summary-item"><span>Live applications</span><strong>{data.apps.length}</strong><span>Probed from the platform</span></div>
+      <div className="summary-item"><span>Healthy</span><strong>{data.healthy}</strong><span>Answered below HTTP 400</span></div>
+      <div className="summary-item"><span>Not answering</span><strong className={data.unhealthy ? 'bad-text' : ''}>{data.unhealthy}</strong><span>Error status, timeout or refused</span></div>
+      <div className="summary-item"><span>Slowest answer</span><strong>{latencies.length ? `${Math.max(...latencies)} ms` : '—'}</strong><span>Checked {relative(data.checked_at)}</span></div>
+    </div>
+    <section className="section-panel"><div className="section-heading"><div><h2>Health checks</h2><p>One request to each live version's health path. The release check columns are from when it was deployed.</p></div></div>
+      {!data.apps.length ? <Empty title="Nothing is live yet">Deploy a project and its health will appear here.</Empty> :
+      <div className="table-scroll"><table><thead><tr><th>Application</th><th>Health now</th><th>Answer</th><th>Address</th><th>Release check</th><th>Live since</th></tr></thead>
+        <tbody>{data.apps.map(a => <tr key={a.project}>
+          <td><a className="release-link" href={projectLink(a.project, `/deployments/${a.deployment}`)}><strong>{a.project_name}</strong><span>release #{a.deployment}</span></a></td>
+          <td><Badge value={a.healthy === null ? 'muted' : a.healthy ? 'healthy' : 'unhealthy'}/></td>
+          <td>{a.status !== null ? <span>HTTP {a.status} · {a.latency_ms} ms</span> : <span className="bad-text" title={a.error || undefined}>{a.error}</span>}</td>
+          <td>{a.url ? <a className="public-link" href={a.url + a.path} target="_blank" rel="noopener noreferrer">{(a.url + a.path).replace(/^https?:\/\//, '')} ↗</a> : '—'}</td>
+          <td>{a.release_check ? <span className={`scan-label ${a.release_check.passed ? 'good' : 'bad'}`}>{a.release_check.error_percent}% errors{a.release_check.p95_ms !== null ? ` · p95 ${a.release_check.p95_ms} ms` : ''}</span> : <span className="not-recorded">—</span>}</td>
+          <td><time title={date(a.live_since)}>{relative(a.live_since)}</time></td>
+        </tr>)}</tbody></table></div>}
+    </section></>;
 }
 
-function AuditTrail({ entries, allowed }: { entries: Audit[]; allowed: boolean }) {
-  if (!allowed) return <><div className="page-heading"><div><span className="eyebrow">ACCOUNTABILITY</span><h1>Audit trail</h1></div></div><section className="section-panel"><div className="permission-empty"><Icon name="lock"/><h2>Admin access required</h2><p>Your role can inspect releases and builds. Audit records require an admin session.</p><a className="text-link" href="#/">Back to overview <Icon name="arrow"/></a></div></section></>;
-  return <><div className="page-heading"><div><span className="eyebrow">ACCOUNTABILITY</span><h1>Audit trail</h1><p>Durable ingestion, state changes, and source availability.</p></div><span className="record-count">Latest {entries.length} events</span></div><section className="section-panel"><div className="audit-list">{entries.map(entry => <article key={entry.id} className="audit-entry"><div className={`audit-icon ${entry.action === 'source_unavailable' ? 'warn' : 'muted'}`}><Icon name={entry.action === 'source_unavailable' ? 'info' : 'audit'}/></div><div className="audit-content"><div><h3>{entry.action === 'source_unavailable' ? 'Source unavailable' : entry.action.startsWith('recovery_') ? entry.action.replaceAll('_', ' ') : entry.action === 'post_promotion_health' ? 'Serving health sampled' : 'Evidence received'}</h3><span className="subtle-tag">v{entry.version}</span></div><p><code>{entry.data.actor || 'Not recorded'}</code><span>·</span>{entry.data.source || 'Unknown source'}</p>{entry.data.detail && <p>{entry.data.detail}</p>}{entry.data.changes?.map((change, index) => <div key={index} className="audit-change"><span>Build #{change.build}</span><Badge value={change.status || 'unknown'}/><span>{change.state_applied ? 'State applied' : 'State unchanged'}</span>{change.quality === 'excluded' && <span className="excluded-text">Excluded observation</span>}</div>)}</div><time>{date(entry.created_at)}</time></article>)}{!entries.length && <Empty title="No audit records yet"/>}</div></section></>;
+function AuditPage({ tick, onExpired, session }: PageProps & { session: Session }) {
+  const allowed = Boolean(session.user) || session.role === 'admin';
+  const { data, error } = useLoad<PlatformAudit>(allowed ? '/platform/audit?limit=200' : '/auth/session', tick, onExpired);
+  const heading = <div className="page-heading"><div><span className="eyebrow">ACCOUNTABILITY</span><h1>Audit trail</h1><p>{session.role === 'admin' ? 'Every project change and account event on this platform.' : 'Changes to the projects you own.'}</p></div></div>;
+  if (!allowed) return <>{heading}<section className="section-panel"><div className="permission-empty"><Icon name="lock"/><h2>Sign in with an account</h2><p>The audit trail is for project owners and platform admins. Read and developer access keys cannot open it.</p></div></section></>;
+  if (error && !data) return <>{heading}<Failed title="The audit trail is unavailable" error={error}/></>;
+  if (!data || !('projects' in data)) return <>{heading}<Loading label="Loading audit trail"/></>;
+  return <>{heading}
+    <section className="section-panel"><div className="section-heading"><div><h2>Project changes</h2><p>Settings, builds, releases, members, secrets and tokens. Secret values are never recorded.</p></div><span className="record-count">{data.projects.length}</span></div>
+      {!data.projects.length ? <Empty title="No project changes yet"/> : <div className="audit-list">{data.projects.map(entry => <article key={entry.id} className="audit-entry"><div className="audit-icon muted"><Icon name="audit"/></div>
+        <div className="audit-content"><div><h3>{auditTitle(entry)}</h3><span className="subtle-tag">v{entry.version}</span></div><p><a className="text-link" href={projectLink(entry.project)}>{entry.project_name}</a><span>·</span><code>{who(entry.actor)}</code></p></div>
+        <time>{date(entry.created_at)}</time></article>)}</div>}</section>
+    {session.role === 'admin' && <section className="section-panel"><div className="section-heading"><div><h2>Account events</h2><p>Sign-ups, sign-ins (including failures), password and sign-in method changes.</p></div><span className="record-count">{data.accounts.length}</span></div>
+      {!data.accounts.length ? <Empty title="No account events yet"/> : <div className="table-scroll"><table><thead><tr><th>Event</th><th>Account</th><th>By</th><th>From</th><th>When</th></tr></thead>
+        <tbody>{data.accounts.map(e => <tr key={e.id}><td><span className={e.action === 'sign_in_failed' || e.action === 'account_disabled' ? 'bad-text' : ''}>{accountEventTitle(e)}</span></td><td>{e.login || '—'}</td><td>{e.actor ? who(e.actor) : 'Themselves'}</td><td><code>{e.address || '—'}</code></td><td><time title={date(e.created_at)}>{relative(e.created_at)}</time></td></tr>)}</tbody></table></div>}</section>}</>;
 }
 
-function Recoveries({ entries, onCopy }: { entries: Recovery[]; onCopy: (value: string) => void }) {
-  return <><div className="page-heading"><div><span className="eyebrow">POST-PROMOTION PROTECTION</span><h1>Recovery history</h1><p>Serving health, accepted targets, and Git-authoritative outcomes.</p></div><span className="record-count">{entries.length} incidents</span></div>
-    <div className="notice"><Icon name="info"/><div><strong>Recovery follows environment Git</strong><p>Three consecutive sampled health windows open an incident. Only verified healthy serving evidence closes it. Argo CD and Rollouts own deployment.</p></div></div>
-    {!entries.length ? <section className="section-panel"><Empty title="No incidents recorded">Healthy or inconclusive observations do not imply a recovery occurred.</Empty></section> : entries.map(item => <section className="section-panel" key={item.id}><div className="section-heading"><div><h2>Incident {short(item.id, 8)}</h2><p>{date(item.created_at)} · {item.policy}</p></div><Badge value={item.phase}/></div>
-      <div className="recovery-body"><div className="recovery-pair"><div><span className="eyebrow">AFFECTED RELEASE</span><h3><a className="text-link" href={`#/releases/${item.origin.id}`}>Build #{item.origin.build.number}<Icon name="arrow"/></a></h3><Code value={item.origin.artifact.image} full onCopy={onCopy}/></div><div><span className="eyebrow">ACCEPTED TARGET</span><h3>{item.target ? <a className="text-link" href={`#/releases/${item.target.id}`}>Build #{item.target.build.number}<Icon name="arrow"/></a> : 'No eligible target'}</h3><Code value={item.target?.artifact.image} full onCopy={onCopy}/></div></div>
-      <dl className="identity-list"><div><dt>Original environment Git</dt><dd><Code value={item.base_commit} full onCopy={onCopy}/></dd></div><div><dt>Recovery environment Git</dt><dd><Code value={item.recovery_commit} full onCopy={onCopy}/></dd></div><div><dt>Outcome</dt><dd>{item.outcome?.replaceAll('_', ' ') || 'In progress'}</dd></div></dl>
-      <details><summary>Trigger measurements</summary><div className="table-scroll"><table><thead><tr><th>Window end</th><th>Requests</th><th>Error ratio</th><th>P95 latency</th></tr></thead><tbody>{item.trigger.windows.map(window => <tr key={window.window_end}><td>{date(window.window_end)}</td><td>{window.data.requests.toFixed(1)}</td><td>{(100 * window.data.errors / window.data.requests).toFixed(2)}%</td><td>{window.data.p95_seconds.toFixed(4)} s</td></tr>)}</tbody></table></div></details>
-      <ol className="recovery-timeline">{item.events.map(event => <li key={event.id}><Badge value={event.phase}/><time>{date(event.created_at)}</time>{event.data.outcome && <span>{event.data.outcome.replaceAll('_', ' ')}</span>}</li>)}</ol><p className="subtle">Last transition {date(item.updated_at)} · Independent finite HTTP verification is retained with the terminal event.</p></div></section>)}</>;
+/** user:alice → alice; api:admin:ab12 → admin key; anything else as recorded. */
+function who(actor: string) {
+  if (actor.startsWith('user:')) return actor.slice(5);
+  const key = actor.match(/^(?:api|browser):([a-z]+):/);
+  if (key) return `${key[1]} key`;
+  if (actor.startsWith('auto-deploy')) return 'auto-deploy';
+  return actor;
 }
 
-function MonitoringView({data}: {data: Data}) {
-  const monitor=data.monitoring; const probeAvailable=monitor.fresh && monitor.probe?.telemetry_available;
-  return <><div className="page-heading"><div><span className="eyebrow">SIGNALS & DELIVERY</span><h1>Monitoring</h1><p>Workload signals, release decisions and local notification receipts.</p></div><Badge value={probeAvailable ? 'current' : 'unavailable'}>{probeAvailable ? 'Prometheus available' : 'Probe unavailable or stale'}</Badge></div>
-    <div className="summary-grid"><div className="summary-item"><span>Desired candidate</span><strong>#{data.environment.desired?.build.number || '—'}</strong><span>{data.environment.desired?.status || 'Unknown'}</span></div><div className="summary-item"><span>Recorded stable</span><strong>#{data.environment.stable?.build.number || '—'}</strong><span>{freshnessName(data.environment.freshness)}</span></div><div className="summary-item"><span>Active alerts</span><strong>{monitor.alerts.filter(x=>x.state==='firing').length}</strong><span>{monitor.policy.id}</span></div><div className="summary-item"><span>Local deliveries</span><strong>{monitor.notifications.filter(x=>x.state==='delivered').length}</strong><span>Latest 100 notifications</span></div></div>
-    <section className="section-panel"><div className="section-heading"><div><h2>Alert history</h2><p>A workload signal does not imply a rejected candidate or a completed recovery.</p></div></div><div className="table-scroll"><table><thead><tr><th>Condition</th><th>State</th><th>Subject</th><th>Occurrence</th><th>Updated</th></tr></thead><tbody>{monitor.alerts.map(item=><tr key={item.id}><td>{label(item.kind)}</td><td><Badge value={item.state}/></td><td><code title={item.subject}>{short(item.subject,24)}</code></td><td>{item.generation}</td><td>{date(item.updated_at)}</td></tr>)}</tbody></table></div>{!monitor.alerts.length && <Empty title="No alert transitions recorded"/>}</section>
-    <section className="section-panel"><div className="section-heading"><div><h2>Notification outbox</h2><p>Local receiver only · at most {monitor.policy.maximum_attempts} attempts · duplicate requests share one inbox receipt.</p></div></div><div className="table-scroll"><table><thead><tr><th>Alert transition</th><th>Delivery</th><th>Attempts</th><th>Created</th><th>Receipt recorded</th></tr></thead><tbody>{monitor.notifications.map(item=><tr key={item.id}><td>{label(item.payload.kind)} · {item.payload.state}</td><td><Badge value={item.state}/></td><td>{item.attempts}</td><td>{date(item.created_at)}</td><td>{item.delivered_at ? date(item.delivered_at) : 'Not acknowledged'}</td></tr>)}</tbody></table></div>{!monitor.notifications.length && <Empty title="No notifications queued"/>}</section><p className="subtle">Prometheus probe: {date(monitor.probe?.checked_at)}. Failed deliveries retry within the configured limit. The local inbox keeps one receipt per notification.</p></>;
+// ---------------------------------------------------------------- Account
+
+function AccountPage({ session, tick, onExpired, onToast }: PageProps & { session: Session; onToast: (message: string) => void }) {
+  const [reload, setReload] = useState(0);
+  const { data, error } = useLoad<Account>(session.user ? '/account' : '/auth/session', tick + reload, onExpired);
+  const [current, setCurrent] = useState(''); const [next, setNext] = useState(''); const [confirm, setConfirm] = useState('');
+  const [errors, setErrors] = useState<Record<string, string>>({}); const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  const heading = <div className="page-heading"><div><span className="eyebrow">YOUR ACCOUNT</span><h1>Account</h1><p>Your profile and the ways you can sign in.</p></div></div>;
+  if (!session.user) return <>{heading}<section className="section-panel"><div className="permission-empty"><Icon name="key"/><h2>Signed in with an access key</h2><p>Access keys have no personal account. Sign out and create an account to manage a profile and sign-in methods.</p></div></section></>;
+  if (error && !data) return <>{heading}<Failed title="Your account is unavailable" error={error}/></>;
+  if (!data || !('methods' in data)) return <>{heading}<Loading label="Loading account"/></>;
+  const account = data;
+  const methodCount = [account.methods.password, account.methods.github, account.methods.google].filter(Boolean).length;
+  async function changePassword(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    if (next !== confirm) { setErrors({ confirm: 'The passwords do not match.' }); return; }
+    setBusy(true); setErrors({}); setMessage('');
+    try {
+      await api('/account/password', { method: 'POST', headers: writeHeaders(session), body: JSON.stringify(account.methods.password ? { current_password: current, new_password: next } : { new_password: next }) });
+      setCurrent(''); setNext(''); setConfirm(''); onToast(account.methods.password ? 'Password changed' : 'Password set'); setReload(r => r + 1);
+    } catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else { setErrors(fieldErrors(failure)); setMessage(Object.keys(fieldErrors(failure)).length ? '' : problem(failure)); } }
+    finally { setBusy(false); }
+  }
+  async function unlink(provider: 'github' | 'google') {
+    setMessage('');
+    try { await api(`/account/${provider}/unlink`, { method: 'POST', headers: writeHeaders(session) }); onToast(`${provider === 'github' ? 'GitHub' : 'Google'} disconnected`); setReload(r => r + 1); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setMessage(problem(failure)); }
+  }
+  const provider = (key: 'github' | 'google', name: string, mark: ReactNode) => {
+    const connected = account.methods[key];
+    if (!connected && !account.providers[key]) return null;
+    return <li className="method-row"><span className="method-mark">{mark}</span><div className="member-name"><strong>{name}</strong><span className="subtle">{connected ? `Connected as ${connected}` : 'Not connected'}</span></div>
+      {connected ? <button className="button secondary small" disabled={methodCount < 2} title={methodCount < 2 ? 'This is your only way to sign in' : undefined} onClick={() => void unlink(key)}>Disconnect</button>
+        : account.providers[key] ? <a className="button secondary small" href={`/auth/${key}/start?link=true`}>Connect</a> : null}</li>;
+  };
+  return <>{heading}
+    <div className="detail-grid">
+      <section className="section-panel"><div className="section-heading"><h2>Profile</h2><Icon name="user"/></div>
+        <div className="profile-card">{account.avatar_url ? <img className="profile-avatar" src={sized(account.avatar_url)} alt=""/> : <span className="profile-avatar placeholder">{account.login.slice(0, 2).toUpperCase()}</span>}
+          <div><strong>{account.name || account.login}</strong><span>@{account.login}{account.admin ? ' · platform admin' : ''}</span></div></div>
+        <dl className="identity-list"><div><dt>Username</dt><dd>{account.login}</dd></div><div><dt>Email</dt><dd>{account.email || <span className="not-recorded">Not set</span>}</dd></div>
+          <div><dt>Member since</dt><dd>{date(account.created_at)}</dd></div><div><dt>Last sign-in</dt><dd>{date(account.last_login_at)}</dd></div></dl></section>
+      <section className="section-panel"><div className="section-heading"><div><h2>Sign-in methods</h2><p>Keep at least one. Connected accounts sign in to this account.</p></div><Icon name="key"/></div>
+        {message && <div className="form-error inset" role="alert"><Icon name="info"/><span>{message}</span></div>}
+        <ul className="member-list">
+          <li className="method-row"><span className="method-mark"><Icon name="key"/></span><div className="member-name"><strong>Password</strong><span className="subtle">{account.methods.password ? 'Set' : 'Not set: set one below to sign in with your username'}</span></div></li>
+          {provider('google', 'Google', googleMark)}
+          {provider('github', 'GitHub', githubMark)}
+        </ul>
+        <form className="password-form" onSubmit={changePassword} noValidate>
+          <h3>{account.methods.password ? 'Change password' : 'Set a password'}</h3>
+          {account.methods.password && <><label htmlFor="current-password">Current password</label><PasswordInput id="current-password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} aria-invalid={Boolean(errors.current_password)}/>{errors.current_password && <p className="field-error">{errors.current_password}</p>}</>}
+          <label htmlFor="next-password">New password</label><PasswordInput id="next-password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} aria-invalid={Boolean(errors.new_password)}/>
+          <p className={errors.new_password ? 'field-error' : 'input-help'}>{errors.new_password || 'At least 10 characters, not containing your username.'}</p>
+          <label htmlFor="confirm-password">Confirm new password</label><PasswordInput id="confirm-password" autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)} aria-invalid={Boolean(errors.confirm)}/>
+          {errors.confirm && <p className="field-error">{errors.confirm}</p>}
+          <button className="button primary" disabled={busy || !next || !confirm || (account.methods.password && !current)}>{busy ? 'Saving…' : account.methods.password ? 'Change password' : 'Set password'}</button>
+        </form></section>
+    </div>
+    {account.admin && <PeoplePanel session={session} tick={tick} onExpired={onExpired} onToast={onToast}/>}</>;
+}
+
+function PeoplePanel({ session, tick, onExpired, onToast }: PageProps & { session: Session; onToast: (message: string) => void }) {
+  const [reload, setReload] = useState(0); const [message, setMessage] = useState('');
+  const { data, error } = useLoad<AccountRow[]>('/users', tick + reload, onExpired);
+  async function toggle(row: AccountRow) {
+    const action = row.disabled_at ? 'enable' : 'disable';
+    try { await api(`/users/${encodeURIComponent(row.login)}/${action}`, { method: 'POST', headers: writeHeaders(session) }); onToast(`${row.login} ${action}d`); setReload(r => r + 1); setMessage(''); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 401) onExpired(failure.message); else setMessage(problem(failure)); }
+  }
+  return <section className="section-panel"><div className="section-heading"><div><h2>People</h2><p>Platform admin only. A disabled account is signed out at once and cannot sign in again until enabled.</p></div>{data && <span className="record-count">{data.length} accounts</span>}</div>
+    {(message || error) && <div className="form-error inset" role="alert"><Icon name="info"/><span>{message || error}</span></div>}
+    {!data ? <Loading label="Loading people"/> : <div className="table-scroll"><table><thead><tr><th>Person</th><th>Sign-in methods</th><th>Last sign-in</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
+      <tbody>{data.map(row => <tr key={row.login}>
+        <td><span className="stack"><strong>{row.name || row.login}</strong><span className="subtle">@{row.login}{row.email ? ` · ${row.email}` : ''}{row.admin ? ' · admin' : ''}</span></span></td>
+        <td>{[row.methods.password && 'Password', row.methods.google && 'Google', row.methods.github && 'GitHub'].filter(Boolean).join(' · ')}</td>
+        <td><time title={date(row.last_login_at)}>{relative(row.last_login_at)}</time></td>
+        <td><Badge value={row.disabled_at ? 'disabled' : 'active'}/></td>
+        <td>{session.user?.login.toLowerCase() !== row.login.toLowerCase() && <button className={`button small ${row.disabled_at ? 'secondary' : 'danger'}`} onClick={() => void toggle(row)}>{row.disabled_at ? 'Enable' : 'Disable'}</button>}</td>
+      </tr>)}</tbody></table></div>}
+  </section>;
 }
 
 // ---------------------------------------------------------------- Projects (settings only; no build/deploy yet)
@@ -818,55 +1086,52 @@ function ProjectsView({ session, route, onExpired, onToast }: { session: Session
 
 function App() {
   const [session, setSession] = useState<Session | null>(); const [notice, setNotice] = useState('');
-  const [data, setData] = useState<Data | null>(null); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(0); const [loadedAt, setLoadedAt] = useState(() => new Date().toISOString());
   const [toast, setToast] = useState(''); const [logoutError, setLogoutError] = useState('');
-  const controller = useRef<AbortController | null>(null); const generation = useRef(0); const route = useRoute();
-  function expired(message: string) { generation.current++; controller.current?.abort(); setSession(null); setData(null); setError(''); setNotice(message); window.location.hash = '/'; }
-  const refresh = useCallback(async () => {
-    const requestId = ++generation.current; controller.current?.abort(); const active = new AbortController(); controller.current = active;
-    setBusy(true);
-    try {
-      const identity = await api<Session>('/auth/session', { signal: active.signal });
-      const [environment, releases, builds, recoveries, monitoring, audit] = await Promise.all([
-        api<Environment>('/environment', { signal: active.signal }), api<Release[]>('/releases?limit=100', { signal: active.signal }),
-        api<Build[]>('/builds?limit=100', { signal: active.signal }), api<Recovery[]>('/recoveries?limit=50', { signal: active.signal }), api<Monitoring>('/monitoring', { signal: active.signal }), identity.role === 'admin' ? api<Audit[]>('/audit?limit=100', { signal: active.signal }).catch(failure => { if (failure instanceof ApiError && failure.status === 403) return null; throw failure; }) : Promise.resolve(null),
-      ]);
-      if (requestId !== generation.current) return;
-      setSession(identity); setData({ environment, releases, builds, recoveries, monitoring, audit: audit || [], auditAllowed: audit !== null, loadedAt: new Date().toISOString() }); setError('');
-    } catch (failure) {
-      if (requestId !== generation.current || (failure as Error).name === 'AbortError') return;
-      if (failure instanceof ApiError && failure.status === 401) expired(failure.message);
-      else setError((failure as Error).message);
-    } finally { if (requestId === generation.current) setBusy(false); }
-  }, []);
-  // Stable identities: child pages use these in effect dependencies and must not refetch on every render.
+  const route = useRoute();
+  function expired(message: string) { setSession(null); setNotice(message); window.location.hash = '/'; }
   const onExpired = useCallback((message: string) => expired(message), []); // eslint-disable-line react-hooks/exhaustive-deps
   const onToast = useCallback((message: string) => setToast(message), []);
   useEffect(() => { api<Session>('/auth/session').then(setSession).catch(failure => { setSession(null); if (!(failure instanceof ApiError) || failure.status !== 401) setNotice('The API is unavailable. Start the service and try again.'); }); }, []);
-  const signedIn = Boolean(session);
-  useEffect(() => {
-    if (!signedIn) return;
-    void refresh();
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 15000);
-    const focus = () => { if (!document.hidden) void refresh(); };
-    document.addEventListener('visibilitychange', focus);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', focus); generation.current++; controller.current?.abort(); };
-  }, [signedIn, refresh]);
   useEffect(() => { if (toast) { const timer = setTimeout(() => setToast(''), 2500); return () => clearTimeout(timer); } }, [toast]);
-  async function copy(value: string) { try { await navigator.clipboard.writeText(value); setToast('Copied to clipboard'); } catch { setToast('Copy is unavailable in this browser'); } }
+  function refresh() { setTick(t => t + 1); setLoadedAt(new Date().toISOString()); }
   async function signOut() {
     if (!session) return;
     try { await api('/auth/session', { method: 'DELETE', headers: { 'X-CSRF-Token': session.csrf_token } }); expired(''); }
     catch (failure) { if (failure instanceof ApiError && failure.status === 401) expired(''); else setLogoutError('Sign-out failed. Try again.'); }
   }
   if (session === undefined) return <main className="boot"><Brand/><p>Connecting to your release lab…</p></main>;
-  if (!session) return <SignIn notice={notice} onSession={identity => { setNotice(''); setLogoutError(''); setSession(identity); setData(null); window.location.hash = '/'; }}/>;
-  const view = route.startsWith('/projects') ? 'projects' : route.startsWith('/releases') ? 'releases' : route.startsWith('/builds') ? 'builds' : route.startsWith('/recoveries') ? 'recoveries' : route.startsWith('/monitoring') ? 'monitoring' : route.startsWith('/audit') ? 'audit' : 'overview';
-  const detailId = route.startsWith('/releases/') ? route.slice('/releases/'.length) : undefined;
-  const selected = detailId ? data?.releases.find(r => r.id === detailId) : null;
-  const navigation = [['overview', 'Environment', 'grid', '/'], ['projects', 'Projects', 'folder', '/projects'], ['releases', 'Releases', 'releases', '/releases'], ['builds', 'Builds & artifacts', 'build', '/builds'], ['recoveries', 'Recovery history', 'shield', '/recoveries'], ['monitoring', 'Monitoring', 'grid', '/monitoring'], ['audit', 'Audit trail', 'audit', '/audit']];
-  return <div className="app-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a><aside className="sidebar"><a href="#/" className="brand-link" aria-label="Release Lab overview"><Brand/></a><div className="workspace"><span className="workspace-icon">RL</span><div><strong>Release workspace</strong><span>Local environment</span></div><span className="workspace-square"/></div><span className="nav-label">WORKSPACE</span><nav aria-label="Workspace navigation">{navigation.map(([key, title, icon, path]) => <a key={key} href={'#' + path} className={view === key ? 'active' : ''} aria-label={title} aria-current={view === key ? 'page' : undefined}><Icon name={icon}/><span>{title}</span>{key === 'audit' && session.role !== 'admin' && <Icon name="lock" className="nav-lock"/>}</a>)}</nav><div className="sidebar-bottom"><span className="sidebar-info"><Icon name="shield"/><span>Evidence-led delivery<br/><small>Observe. Inspect. Understand.</small></span></span><div className="sidebar-version"><span className="dot"/>LOCAL RELEASE LAB</div></div></aside>
-    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{data?.environment.project || 'Environment'}</strong></div><div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.user ? (session.user.admin ? 'Platform admin' : 'Member') : session.role === 'read' ? 'Read access' : session.role === 'admin' ? 'Admin access' : 'Developer access'}</span>{session.user ? <span className="person" title={session.user.name || session.user.login}>{session.user.avatar_url ? <img className="avatar-img" src={sized(session.user.avatar_url)} alt=""/> : <span className="avatar">{session.user.login.slice(0, 2).toUpperCase()}</span>}<span className="person-login">@{session.user.login}</span></span> : <span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span>}<button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header><main id="main-content" className="main-content" tabIndex={-1}><div className="utility-row"><span><span className={`dot ${error ? 'offline-dot' : ''}`}/>{error ? 'Refresh unavailable' : busy ? 'Refreshing records…' : data ? `Loaded ${relative(data.loadedAt)}` : 'Loading records…'}</span><button className="button refresh-button" disabled={busy} onClick={() => void refresh()}><Icon name="refresh" className={busy ? 'spinning' : ''}/>{busy ? 'Refreshing' : 'Refresh'}</button></div>{logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}{error && <div className="notice error-notice" role="alert"><Icon name="info"/><div><strong>Unable to refresh records</strong><p>{error}{data ? ` Last loaded ${date(data.loadedAt)}.` : ''}</p></div></div>}{view === 'projects' ? <ProjectsView session={session} route={route} onExpired={onExpired} onToast={onToast}/> : !data ? (error ? <Empty title="Records are unavailable">Check the API service, then use Refresh to retry.</Empty> : <div className="skeleton" aria-label="Loading environment"><span/><span/><span/></div>) : detailId ? selected ? <Details release={selected} onCopy={copy}/> : <Empty title="Release not in this view"><a className="text-link" href="#/releases">Back to the latest releases</a></Empty> : view === 'releases' ? <Releases releases={data.releases}/> : view === 'builds' ? <BuildHistory builds={data.builds} releases={data.releases}/> : view === 'recoveries' ? <Recoveries entries={data.recoveries} onCopy={copy}/> : view === 'monitoring' ? <MonitoringView data={data}/> : view === 'audit' ? <AuditTrail entries={data.audit} allowed={data.auditAllowed}/> : <Overview data={data} disconnected={Boolean(error)} onCopy={copy}/>}</main><footer className="app-footer"><span>Release Lab</span><span>Recorded evidence · Controller-owned delivery</span></footer></div>{toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
+  if (!session) return <SignIn notice={notice} onSession={identity => { setNotice(''); setLogoutError(''); setSession(identity); window.location.hash = '/'; }}/>;
+  const navigation: [string, string, string, string][] = [['overview', 'Overview', 'grid', '/'], ['projects', 'Projects', 'folder', '/projects'], ['releases', 'Releases', 'releases', '/releases'], ['builds', 'Builds & artifacts', 'build', '/builds'], ['recoveries', 'Recovery history', 'shield', '/recoveries'], ['monitoring', 'Monitoring', 'activity', '/monitoring'], ['audit', 'Audit trail', 'audit', '/audit']];
+  const view = navigation.slice(1).find(([, , , path]) => route.startsWith(path))?.[0] || (route.startsWith('/account') ? 'account' : 'overview');
+  const title = view === 'account' ? 'Account' : navigation.find(([key]) => key === view)?.[1];
+  const auditLocked = !session.user && session.role !== 'admin';
+  const props = { tick, onExpired };
+  return <div className="app-shell"><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a>
+    <aside className="sidebar"><a href="#/" className="brand-link" aria-label="Release Lab overview"><Brand/></a>
+      <div className="workspace"><span className="workspace-icon">RL</span><div><strong>Release workspace</strong><span>{session.user ? `@${session.user.login}` : 'Local environment'}</span></div><span className="workspace-square"/></div>
+      <span className="nav-label">WORKSPACE</span>
+      <nav aria-label="Workspace navigation">{navigation.map(([key, name, icon, path]) => <a key={key} href={'#' + path} className={view === key ? 'active' : ''} aria-label={name} aria-current={view === key ? 'page' : undefined}><Icon name={icon}/><span>{name}</span>{key === 'audit' && auditLocked && <Icon name="lock" className="nav-lock"/>}</a>)}</nav>
+      <span className="nav-label">YOU</span>
+      <nav aria-label="Account navigation"><a href="#/account" className={view === 'account' ? 'active' : ''} aria-label="Account" aria-current={view === 'account' ? 'page' : undefined}><Icon name="user"/><span>Account</span></a></nav>
+      <div className="sidebar-bottom"><span className="sidebar-info"><Icon name="shield"/><span>Evidence-led delivery<br/><small>Build. Verify. Recover.</small></span></span><div className="sidebar-version"><span className="dot"/>LOCAL RELEASE LAB</div></div></aside>
+    <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace<Icon name="chevron"/><strong>{title}</strong></div>
+      <div className="topbar-actions"><span className="role-label"><Icon name="lock"/>{session.user ? (session.user.admin ? 'Platform admin' : 'Member') : session.role === 'read' ? 'Read key' : session.role === 'admin' ? 'Admin key' : 'Developer key'}</span>
+        {session.user ? <a className="person" href="#/account" title={`${session.user.name || session.user.login} · account`}>{session.user.avatar_url ? <img className="avatar-img" src={sized(session.user.avatar_url)} alt=""/> : <span className="avatar">{session.user.login.slice(0, 2).toUpperCase()}</span>}<span className="person-login">@{session.user.login}</span></a> : <span className="avatar">{session.role.slice(0, 2).toUpperCase()}</span>}
+        <button className="icon-button sign-out" title="Sign out" aria-label="Sign out" onClick={signOut}><Icon name="logout"/></button></div></header>
+      <main id="main-content" className="main-content" tabIndex={-1}>
+        {view !== 'projects' && view !== 'account' && <div className="utility-row"><span><span className="dot"/>Updates every 15 s · refreshed {relative(loadedAt)}</span><button className="button refresh-button" onClick={refresh}><Icon name="refresh"/>Refresh</button></div>}
+        {logoutError && <div className="notice error-notice" role="alert">{logoutError}</div>}
+        {view === 'projects' ? <ProjectsView session={session} route={route} onExpired={onExpired} onToast={onToast}/>
+          : view === 'releases' ? <ReleasesPage {...props}/>
+          : view === 'builds' ? <BuildsPage {...props}/>
+          : view === 'recoveries' ? <RecoveriesPage {...props}/>
+          : view === 'monitoring' ? <MonitoringPage {...props}/>
+          : view === 'audit' ? <AuditPage {...props} session={session}/>
+          : view === 'account' ? <AccountPage {...props} session={session} onToast={onToast}/>
+          : <OverviewPage {...props} session={session}/>}
+      </main><footer className="app-footer"><span>Release Lab</span><span>Build · scan · deploy · verify · roll back</span></footer></div>
+    {toast && <div className="toast" role="status"><Icon name="check"/>{toast}</div>}</div>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);

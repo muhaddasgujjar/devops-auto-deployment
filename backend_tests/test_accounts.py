@@ -132,8 +132,9 @@ class AccountTests(unittest.TestCase):
             browser, callback, _ = self.sign_in('alice')
         finally:
             PEOPLE['alice'] = 101
-        self.assertEqual(browser.get('/auth/session').json()['user']['login'], 'alice')
-        self.assertEqual(sorted(u['login'] for u in self.client.get('/users').json()), ['alice', 'renamed-101'])
+        # Usernames belong to the platform now: the new GitHub owner of the login gets a free variant.
+        self.assertEqual(browser.get('/auth/session').json()['user']['login'], 'alice-2')
+        self.assertEqual(sorted(u['login'] for u in self.client.get('/users').json()), ['alice', 'alice-2'])
 
     # ------------------------------------------------------------------ project roles
     def create(self, browser, slug='shop-api'):
@@ -170,7 +171,7 @@ class AccountTests(unittest.TestCase):
     def test_membership_rules(self):
         alice, _, _ = self.sign_in('alice'); bob, _, _ = self.sign_in('bob')
         self.create(alice)
-        self.assertIn('has not signed in yet', alice.post('/projects/shop-api/members', json={'login': 'carol', 'role': 'viewer'}).json()['detail'])
+        self.assertIn('No account named', alice.post('/projects/shop-api/members', json={'login': 'carol', 'role': 'viewer'}).json()['detail'])
         self.assertEqual(alice.post('/projects/shop-api/members', json={'login': 'bad login!', 'role': 'viewer'}).status_code, 422)
         self.assertIn('at least one owner', alice.post('/projects/shop-api/members/alice/remove').json()['detail'])
         self.assertIn('at least one owner', alice.patch('/projects/shop-api/members/alice', json={'role': 'viewer'}).json()['detail'])

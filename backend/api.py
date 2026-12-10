@@ -14,7 +14,8 @@ from starlette.concurrency import run_in_threadpool
 from backend.config import load_settings
 from backend.contracts import (CallbackRequest, ImportRequest, HealthWindow, RecoveryEvent, MonitoringTick, DeliveryResult,
                                ProjectArchive, ProjectCreate, ProjectSlug, ProjectUpdate, BuildEvent, DeployEvent, DeployRequest, GitHubLogin, MemberAdd, MemberUpdate,
-                               SecretName, SecretSet, RepoTokenSet, WatchClaim, WatchReport, check_secret_name)
+                               SecretName, SecretSet, RepoTokenSet, WatchClaim, WatchReport, check_secret_name,
+                               SignUp, PasswordSignIn, PasswordChange)
 from backend.db import Database
 from backend.imports import negative_gate, normalize
 from backend.service import Conflict, StateService
@@ -26,7 +27,9 @@ from backend.accounts import AccountService, Identity
 from backend.secrets_store import SecretNotFound, SecretService, SecretsUnavailable
 from backend.repo_tokens import RepoTokenNotFound, RepoTokenService
 from backend.auto_deploy import WatchService
-from backend.github_auth import mount_github
+from backend.oauth import mount_oauth
+from backend.browser import COOKIE, same_origin
+from backend.platform_views import PlatformService
 
 
 def content_hash(payload):
@@ -35,7 +38,7 @@ def content_hash(payload):
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def create_app(settings=None, github_transport=None):
+def create_app(settings=None, github_transport=None, google_transport=None):
     settings = settings or load_settings()
 
     @asynccontextmanager
@@ -50,13 +53,18 @@ def create_app(settings=None, github_transport=None):
     app = FastAPI(title='Release Lab State API', version='0.1.0', lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     key_header = APIKeyHeader(name='X-API-Key', auto_error=False)
-    admins = {x.lower() for x in (settings.github or {}).get('admins', [])}
-    allowed_logins = {x.lower() for x in (settings.github or {}).get('allowed_logins', [])}
+    admins = settings.admin_logins
+    github_allowed = (settings.github or {}).get('allowed_logins')
+    github_allowed = {x.lower() for x in github_allowed} if github_allowed is not None else None
 
     def user_lookup(user_id):
-        """A person keeps access only while their account exists and their login is still allowed."""
+        """Checked on every request: a person keeps access only while their account exists and is not disabled.
+        An account that can only sign in with GitHub also loses access when its login leaves github.allowed_logins."""
         user = AccountService(app.state.service).user(user_id)
-        if not user or user['login'].lower() not in allowed_logins:
+        if not user or user['disabled_at'] is not None:
+            return None
+        github_only = user['github_id'] is not None and user['password_hash'] is None and user['google_sub'] is None
+        if github_only and github_allowed is not None and (user['github_login'] or '').lower() not in github_allowed:
             return None
         return {'user': user, 'role': 'admin' if user['login'].lower() in admins else 'member'}
 
@@ -97,7 +105,80 @@ def create_app(settings=None, github_transport=None):
     builder = authorize('builder')
     deployer = authorize('deployer')
 
-    mount_github(app, settings, sessions, github_transport)
+    mount_oauth(app, settings, sessions, user_lookup, {'github': github_transport, 'google': google_transport})
+
+    # ---------------------------------------------------------------- accounts: username + password
+    def client_address(request):
+        return request.client.host if request.client else 'local'
+
+    def start_session(request, user):
+        token, csrf = sessions.issue('', request.cookies.get(COOKIE), user_id=user['id'])
+        response = JSONResponse({'role': 'admin' if user['login'].lower() in admins else 'member', 'csrf_token': csrf,
+                                 'user': {'login': user['login'], 'name': user['name'], 'avatar_url': user['avatar_url'],
+                                          'admin': user['login'].lower() in admins}})
+        response.set_cookie(COOKIE, token, max_age=3600, httponly=True, samesite='strict', secure=request.url.scheme == 'https', path='/')
+        return response
+
+    async def small_json(request):
+        same_origin(request)
+        sessions.throttle(client_address(request))
+        if request.headers.get('content-type', '').split(';')[0] != 'application/json':
+            raise HTTPException(415, 'Send the form as JSON')
+        raw = await body(request)
+        if len(raw) > 4096:
+            raise HTTPException(413, 'Request is too large')
+        return raw
+
+    @app.post('/auth/signup', include_in_schema=False)
+    async def sign_up(request: Request):
+        raw = await small_json(request)
+        if not settings.signup_open:
+            raise HTTPException(403, 'Sign-up is closed on this Release Lab. Ask an administrator for an account.')
+        form = parse(raw, SignUp)
+        user = await run_in_threadpool(accounts(request).create_password_user, form.username, form.email, form.password, form.name,
+                                       client_address(request), admins)
+        return start_session(request, user)
+
+    @app.post('/auth/login', include_in_schema=False)
+    async def password_login(request: Request):
+        raw = await small_json(request)
+        try:
+            form = PasswordSignIn.model_validate_json(raw)
+        except (ValidationError, ValueError):
+            raise HTTPException(422, 'Enter your username (or email) and password')
+        user = await run_in_threadpool(accounts(request).password_sign_in, form.login.strip(), form.password, client_address(request))
+        if user is None:
+            raise HTTPException(401, 'That username or password is not correct')
+        return start_session(request, user)
+
+    def me(request, ident):
+        if not ident.is_user:
+            raise HTTPException(403, 'Access-key sessions have no personal account')
+        return request.state.person['user']
+
+    @app.get('/account')
+    def account(request: Request, ident=Depends(person)):
+        user = me(request, ident)
+        return {**accounts(request).profile(user), 'admin': ident.is_admin,
+                'providers': {'github': bool(settings.github), 'google': bool(settings.google)}}
+
+    @app.post('/account/password')
+    async def account_password(request: Request, ident=Depends(person)):
+        user = me(request, ident)
+        form = parse(await body(request), PasswordChange)
+        try:
+            return await run_in_threadpool(accounts(request).change_password, user['id'], form.current_password, form.new_password,
+                                           client_address(request))
+        except PermissionError as error:
+            raise HTTPException(422, [{'field': 'current_password', 'message': str(error)}])
+        except ValueError as error:
+            if isinstance(error, Conflict):
+                raise
+            raise HTTPException(422, [{'field': 'new_password', 'message': str(error)}])
+
+    @app.post('/account/{provider}/unlink')
+    def account_unlink(request: Request, provider: str = Path(pattern='^(github|google)$'), ident=Depends(person)):
+        return accounts(request).unlink(me(request, ident)['id'], provider, client_address(request))
 
     from backend.monitoring import MonitoringService
 
@@ -285,7 +366,57 @@ def create_app(settings=None, github_transport=None):
 
     @app.get('/users', dependencies=[Depends(admin)])
     def users(request: Request):
-        return [{k: u[k] for k in ('login', 'name', 'avatar_url', 'created_at', 'last_login_at')} for u in accounts(request).list_users()]
+        return [{**u, 'admin': u['login'].lower() in admins} for u in accounts(request).list_users()]
+
+    @app.post('/users/{login}/disable')
+    def disable_user(request: Request, login: GitHubLogin, ident=Depends(authorize('admin', full=True))):
+        return accounts(request).set_disabled(login, True, ident)
+
+    @app.post('/users/{login}/enable')
+    def enable_user(request: Request, login: GitHubLogin, ident=Depends(authorize('admin', full=True))):
+        return accounts(request).set_disabled(login, False, ident)
+
+    # ---------------------------------------------------------------- platform-wide pages (sidebar)
+    def platform(request):
+        return PlatformService(request.app.state.service)
+
+    def visible(request, ident):
+        with request.app.state.service.db.engine.connect() as conn:
+            return accounts(request).visible_projects(conn, ident)
+
+    @app.get('/platform/overview')
+    def platform_overview(request: Request, ident=Depends(person)):
+        return platform(request).overview(visible(request, ident))
+
+    @app.get('/platform/builds')
+    def platform_builds(request: Request, limit: int = Query(100, ge=1, le=200), ident=Depends(person)):
+        return platform(request).builds(visible(request, ident), limit)
+
+    @app.get('/platform/deployments')
+    def platform_deployments(request: Request, limit: int = Query(100, ge=1, le=200), ident=Depends(person)):
+        return platform(request).deployments(visible(request, ident), limit)
+
+    @app.get('/platform/recoveries')
+    def platform_recoveries(request: Request, limit: int = Query(100, ge=1, le=200), ident=Depends(person)):
+        return platform(request).recoveries(visible(request, ident), limit)
+
+    @app.get('/platform/health')
+    async def platform_health(request: Request, ident=Depends(person)):
+        only = await run_in_threadpool(visible, request, ident)
+        return await platform(request).health(only)
+
+    @app.get('/platform/audit')
+    def platform_audit(request: Request, limit: int = Query(100, ge=1, le=200), ident=Depends(person)):
+        """Admins see every project's changes and account events; others see the projects they own."""
+        if not (ident.is_admin or ident.is_user):
+            raise HTTPException(403, 'Your role cannot read the audit trail')
+        owned = None
+        if not ident.is_admin:
+            with request.app.state.service.db.engine.connect() as conn:
+                owned = {slug for slug in (accounts(request).visible_projects(conn, ident) or set())
+                         if accounts(request).level(conn, ident, slug) == 2}
+        return {'projects': platform(request).audit(owned, limit),
+                'accounts': accounts(request).events(limit) if ident.is_admin else []}
 
     @app.exception_handler(BuildNotFound)
     async def build_not_found(request, exc):
@@ -385,7 +516,7 @@ def create_app(settings=None, github_transport=None):
             json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
             return contract.model_validate_json(raw)
         except ValidationError as error:
-            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive, SecretSet, RepoTokenSet):
+            if contract in (ProjectCreate, ProjectUpdate, ProjectArchive, SecretSet, RepoTokenSet, SignUp, PasswordChange):
                 # People fix these by hand: name each field and rule, never echo submitted values.
                 raise HTTPException(422, [{'field': '.'.join(str(p) for p in item['loc']) or 'body',
                                            'message': item['msg'].removeprefix('Value error, ')}

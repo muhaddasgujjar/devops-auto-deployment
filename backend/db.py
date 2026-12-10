@@ -1,6 +1,6 @@
 from sqlalchemy import MetaData, create_engine, select, text
 
-HEAD = '0012_auto_deploy'
+HEAD = '0013_password_and_google'
 
 
 class Database:
@@ -24,7 +24,7 @@ class Database:
                                              'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
                                              'project_deployments', 'project_deployment_logs',
                                              'users', 'project_members', 'project_secrets',
-                                             'project_repo_tokens', 'project_watch'])
+                                             'project_repo_tokens', 'project_watch', 'account_events'])
 
     def table(self, name):
         return self.metadata.tables[name]

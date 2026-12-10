@@ -14,13 +14,14 @@ TABLES = ('projects', 'environments', 'builds', 'artifacts', 'releases', 'analys
           'monitoring_state', 'monitoring_alerts', 'monitoring_events', 'notification_outbox', 'notification_events',
           'project_settings', 'project_audit', 'project_builds', 'project_build_logs',
           'project_deployments', 'project_deployment_logs', 'users', 'project_members', 'project_secrets',
-          'project_repo_tokens', 'project_watch')
+          'project_repo_tokens', 'project_watch', 'account_events')
 UPDATES = {
     # Secret values are immutable: the runtime may only mark a row as replaced.
     'project_secrets': ('replaced_by', 'replaced_at'),
     'project_repo_tokens': ('replaced_by', 'replaced_at'),
     'project_watch': ('checked_at', 'head_commit', 'triggered_commit', 'triggered_at', 'error', 'updated_at'),
-    'users': ('login', 'name', 'avatar_url', 'last_login_at'),
+    'users': ('login', 'name', 'avatar_url', 'last_login_at', 'email', 'password_hash', 'password_changed_at', 'github_id',
+              'github_login', 'google_sub', 'google_email', 'disabled_at'),
     'project_members': ('role', 'added_by', 'added_at', 'updated_at', 'removed_at'),
     'project_deployments': ('state', 'manifest_sha256', 'diagnosis', 'failure_stage', 'failure_reason', 'deployer', 'lease_id',
                             'lease_until', 'started_at', 'finished_at', 'live_at', 'log_lines', 'url', 'checks'),
@@ -95,7 +96,7 @@ def configure_database(conn):
                          "WHERE table_schema='public' AND table_name=%s", (table,)).fetchall()}
             conn.execute(sql.SQL('GRANT UPDATE ({}) ON public.{} TO {}').format(
                 sql.SQL(',').join(sql.Identifier(c) for c in UPDATES[table] if c in existing), sql.Identifier(table), sql.Identifier(RUNTIME)))
-    for sequence in ('audit_id_seq','notification_outbox_sequence_seq','project_audit_id_seq'):
+    for sequence in ('audit_id_seq','notification_outbox_sequence_seq','project_audit_id_seq','account_events_id_seq'):
         if conn.execute('SELECT to_regclass(%s)',('public.'+sequence,)).fetchone()[0]:
             conn.execute(sql.SQL('ALTER SEQUENCE public.{} OWNER TO {}').format(sql.Identifier(sequence),sql.Identifier(MIGRATOR)))
             conn.execute(sql.SQL('GRANT USAGE, SELECT ON SEQUENCE public.{} TO {}').format(sql.Identifier(sequence),sql.Identifier(RUNTIME)))
